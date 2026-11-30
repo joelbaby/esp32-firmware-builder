@@ -39,3 +39,12 @@ build artifact while preserving source-only and arbitrary-source mutation guards
 Native and experimental compiler output was produced; initial wrapper completion
 refused that generated file before the correction. Final fresh remote-build
 results are recorded separately when complete. No device acceptance is implied.
+
+## Final delivery acceptance
+
+The root completed the fresh remote-input native, pinned Fish and edited Fish
+builds and verified their provenance. The fresh reference assembly also passed.
+See [software acceptance](../validation/phase1.md). The generated private profile
+tree `da2d33a7eb0c423cb4500c8502110055f15e2fbd` passed independent Standards and
+Spec followup review: exact published pins, adapter bytes, builder identity and
+unchanged dependency lock; no archive, model or credential payload in the commit.
