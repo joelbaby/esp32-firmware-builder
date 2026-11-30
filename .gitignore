@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.work/
+.cache/
+dist/
+build/
+*.bin
+*.elf
+.env
+private/

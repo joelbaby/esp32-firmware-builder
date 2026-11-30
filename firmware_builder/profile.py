@@ -1,0 +1,238 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path(__file__).resolve().parent
+NATIVE_PROFILE = ROOT / "profiles" / "native-s3.toml"
+BASE = {
+    "url": "https://github.com/78/xiaozhi-esp32.git",
+    "revision": "4de00aed740595a8713b01f8332b9b2cf30685bc",
+}
+SDK = {
+    "target": "esp32s3",
+    "revision": "9a97f6c54ec638111ce55cd36581b3c192f15207",
+    "compiler": "xtensa-esp32s3-elf-gcc",
+    "compiler_version": "15.2.0",
+    "compiler_release": "esp-15.2.0_20251204",
+}
+PARTITION_SHA = "58a8787d486fe89bac4055acc310b7a0d6edd33e90c61d2ca6a705d251460333"
+BUILD_OPTIONS = [
+    "bread-compact-wifi", "--name", "bread-compact-wifi-128x64",
+    "--language", "en-US", "--wake-word", "hiesp",
+]
+IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
+LABEL = re.compile(r"[a-z][a-z0-9_-]*")
+COMMIT = re.compile(r"[a-f0-9]{40}")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+CONTRACT_PREFIX = b"# firmware-builder-contract "
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def fingerprint(value):
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def valid_name(value, pattern=IDENTIFIER):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def distinct_names(values, pattern=IDENTIFIER):
+    return (isinstance(values, list) and all(valid_name(item, pattern) for item in values)
+            and len(values) == len(set(values)))
+
+
+def local_file(parent, value, *, required=True):
+    if not isinstance(value, str) or Path(value).is_absolute():
+        raise ValueError("Private recipe files must be paths relative to the profile.")
+    path = (parent / value).resolve()
+    if path == parent or not path.is_relative_to(parent):
+        raise ValueError(f"Private recipe file {value!r} must be inside the profile directory.")
+    if required and not path.is_file():
+        raise ValueError(f"Private recipe file {value!r} is missing.")
+    return path
+
+
+def pinned_installer(value, sources):
+    if set(value) != {"source", "path", "sha256"}:
+        raise ValueError("A pinned installer requires source, path and sha256.")
+    name = value["source"]
+    path = value["path"]
+    if (not valid_name(name) or name not in sources or not isinstance(path, str)
+            or not Path(path).parts or Path(path).is_absolute() or ".." in Path(path).parts
+            or not valid_name(value["sha256"], SHA256)):
+        raise ValueError("Declare a selected source, relative path and SHA-256 for the pinned installer.")
+    return value
+
+
+def check_recipe_contract(adapter, expected):
+    declarations = [line[len(CONTRACT_PREFIX):] for line in adapter.splitlines() if line.startswith(CONTRACT_PREFIX)]
+    if len(declarations) != 1:
+        raise ValueError("The installer must declare one firmware-builder-contract.")
+    if json.loads(declarations[0]) != expected:
+        raise ValueError("The private profile does not match its recipe contract.")
+
+
+def private_recipe(path, metadata, selected, native):
+    expected = dict(native, backend="fish", conversation_mode="simplex", activation="product")
+    for key in ("name", "addons"):
+        expected.pop(key)
+    details = {key: value for key, value in selected.items() if key not in {"name", "addons"}}
+    if (details != expected or type(details["schema_version"]) is not int
+            or not valid_name(selected.get("name"), LABEL)
+            or not distinct_names(selected.get("addons"), LABEL)):
+        raise ValueError("Unsupported private profile. Use the S3 Fish Simplex product recipe.")
+
+    required = {"kind", "installer", "component_lock", "install_order", "sources"}
+    if (not isinstance(metadata, dict) or not required <= metadata.keys()
+            or metadata.keys() - required - {"inputs", "contract"}):
+        raise ValueError("Invalid private recipe metadata.")
+    if metadata["kind"] not in ("reference", "experimental"):
+        raise ValueError("Private recipe kind must be reference or experimental.")
+
+    extras = metadata["sources"]
+    if not isinstance(extras, dict) or "xiaozhi" in extras or not extras:
+        raise ValueError("Declare private recipe sources alongside the fixed Xiaozhi base.")
+    sources = {"xiaozhi": BASE}
+    for name, source in extras.items():
+        if not valid_name(name) or not isinstance(source, dict) or set(source) != {"url", "revision"}:
+            raise ValueError(f"Invalid private source declaration {name!r}.")
+        url = urlsplit(source["url"]) if isinstance(source["url"], str) else None
+        if (not url or url.scheme != "https" or not url.hostname or not url.path
+                or url.username or url.password or url.query or url.fragment):
+            raise ValueError(f"Source {name} requires an HTTPS repository URL without credentials.")
+        if not valid_name(source["revision"], COMMIT):
+            raise ValueError(f"Source {name} requires a full 40-character commit ID.")
+        sources[name] = source
+
+    order = metadata["install_order"]
+    if not distinct_names(order) or order[:1] != ["xiaozhi"] or not sources.keys() <= set(order):
+        raise ValueError("Install order must start with xiaozhi and include each selected source once.")
+    parent = path.parent.resolve()
+    components = local_file(parent, metadata["component_lock"])
+    files = {}
+    recipe_inputs = {}
+    recipe_selection = {}
+    installer = metadata["installer"]
+    if isinstance(installer, dict):
+        recipe_selection["installer_source"] = pinned_installer(installer, sources)
+        if "contract" not in metadata:
+            raise ValueError("A pinned installer requires a local copy for recipe contract verification.")
+        adapter = local_file(parent, metadata["contract"]).read_bytes()
+        if hashlib.sha256(adapter).hexdigest() != installer["sha256"]:
+            raise ValueError("Recipe contract does not match the pinned installer SHA-256.")
+        recipe_inputs["installer"] = installer["sha256"]
+    else:
+        if "contract" in metadata:
+            raise ValueError("A local installer declares its recipe contract directly.")
+        files["installer"] = local_file(parent, installer)
+        adapter = files["installer"].read_bytes()
+        recipe_inputs["installer"] = hashlib.sha256(adapter).hexdigest()
+    check_recipe_contract(adapter, {
+        "kind": metadata["kind"],
+        "addons": selected["addons"],
+        "install_order": order,
+        "sources": sorted(sources),
+    })
+    if metadata["kind"] == "experimental":
+        if "fish" not in sources:
+            raise ValueError("An experimental profile requires an independently pinned fish source.")
+        if recipe_selection and installer["source"] == "fish":
+            raise ValueError("Pin the experimental recipe adapter separately from the Fish source.")
+    inputs = metadata.get("inputs", {})
+    if not isinstance(inputs, dict) or "installer" in inputs:
+        raise ValueError("Private recipe inputs must be a table of named local files.")
+    for name, value in inputs.items():
+        if not valid_name(name):
+            raise ValueError(f"Invalid private recipe input name {name!r}.")
+        if isinstance(value, dict):
+            if set(value) != {"path", "sha256"} or not valid_name(value["sha256"], SHA256):
+                raise ValueError(f"Recipe input {name} requires a relative path and SHA-256.")
+            files[name] = local_file(parent, value["path"], required=False)
+            recipe_inputs[name] = value["sha256"]
+        else:
+            files[name] = local_file(parent, value)
+            recipe_inputs[name] = sha256(files[name])
+    return {
+        "recipe": metadata["kind"],
+        "sources": sources,
+        "install_order": order,
+        "recipe_inputs": recipe_inputs,
+        **recipe_selection,
+    }, components, files
+
+
+def resolve(path):
+    with path.open("rb") as stream:
+        profile = tomllib.load(stream)
+    with NATIVE_PROFILE.open("rb") as stream:
+        native = tomllib.load(stream)
+    private = profile.pop("private", None)
+    if private is None:
+        if profile != native or type(profile["schema_version"]) is not int:
+            raise ValueError("Unsupported profile. Choose the native-s3 catalog profile.")
+        distribution = "public"
+        components = NATIVE_PROFILE.with_suffix(".components.lock")
+        files = {}
+        recipe = {
+            "recipe": "native-s3-v1",
+            "sources": {"xiaozhi": BASE},
+            "install_order": ["xiaozhi"],
+            "build_options": BUILD_OPTIONS,
+        }
+    else:
+        distribution = "private"
+        recipe, components, files = private_recipe(path, private, profile, native)
+
+    catalog = {
+        **recipe,
+        "sdk": SDK,
+        "component_lock_sha256": sha256(components),
+        "partition_sha256": PARTITION_SHA,
+    }
+    return {
+        "schema_version": 1,
+        "profile": profile,
+        "distribution": distribution,
+        "builder_sha256": fingerprint({path.name: sha256(path) for path in PACKAGE.glob("*.py")}),
+        "catalog_sha256": fingerprint(catalog),
+        **catalog,
+    }, components, files
+
+
+def lock_path(profile_path):
+    return profile_path.with_suffix(".lock.json")
+
+
+def write_json(path, value):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            json.dump(value, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.close()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def check_lock(path, identity):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"Missing lock {path}. Run lock for this profile.") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid lock {path}. Run lock --refresh for this profile.") from exc
+    if fingerprint(saved) != fingerprint(identity):
+        raise ValueError(f"Stale lock {path}. Review plan and run lock --refresh to update it.")
