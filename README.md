@@ -77,3 +77,5 @@ See [private native integration](docs/private-native.md) for using compatible
 profiles supplied by a private add-on owner.
 
 Validation and delivery: [Phase 2 acceptance](docs/phase2-acceptance.md).
+
+[Phase 3 acceptance](docs/phase3-acceptance.md) covers Fish optionality and the native isolation check.

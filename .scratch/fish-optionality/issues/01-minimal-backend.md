@@ -10,3 +10,7 @@ Stock Hi ESP Fish build with real drain, follow-up, recovery and existing suppor
 ## Comments
 
 See the approved [Phase 3 spec](../spec.md).
+
+Resolution: completed
+
+The stock profile passed its locked build and linked-image absence checks. See [Phase 3 acceptance](../../../docs/phase3-acceptance.md).

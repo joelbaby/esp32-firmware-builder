@@ -10,3 +10,7 @@ Eight independently selectable combinations and optional product activation. Ide
 ## Comments
 
 See the approved [Phase 3 spec](../spec.md).
+
+Resolution: completed
+
+All eight stock selections and the named product profile passed their locked builds. The private owner guide records ownership and comparison with Ted. See [Phase 3 acceptance](../../../docs/phase3-acceptance.md).

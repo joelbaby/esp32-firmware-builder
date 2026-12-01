@@ -10,3 +10,7 @@ Complete CLI and installer documentation, pins, software build matrix, native is
 ## Comments
 
 See the approved [Phase 3 spec](../spec.md).
+
+Resolution: completed
+
+Both independent review axes passed. The public delivery and its software evidence are linked from the acceptance report. See [Phase 3 acceptance](../../../docs/phase3-acceptance.md).
