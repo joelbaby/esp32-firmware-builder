@@ -39,6 +39,10 @@ PUBLIC_MODULES = {
 }
 NATIVE_RECIPE = "native-s3-v1"
 WILLOW_ADDON = "wish-willow"
+FISH_RECIPE = "fish-s3-v1"
+FISH_ADDONS = ("animated-faces", "local-sounds", WILLOW_ADDON)
+TED_ACTIVATION = "ted-dual-wake"
+TED_PROFILE = "ted-s3-legacy-equivalent"
 WILLOW_PROFILES = {f"{name}-willow": [*addons, WILLOW_ADDON]
                    for name, addons in PUBLIC_PROFILES.items()}
 WILLOW_CONTRACT = "integrations/xiaozhi/native-s3-builder.json"
@@ -124,6 +128,22 @@ def private_source(name, source):
     return source
 
 
+def read_recipe_inputs(parent, inputs, files, recipe_inputs):
+    if not isinstance(inputs, dict) or "installer" in inputs:
+        raise ValueError("Private recipe inputs must be a table of named local files.")
+    for name, value in inputs.items():
+        if not valid_name(name):
+            raise ValueError(f"Invalid private recipe input name {name!r}.")
+        if isinstance(value, dict):
+            if set(value) != {"path", "sha256"} or not valid_name(value["sha256"], SHA256):
+                raise ValueError(f"Recipe input {name} requires a relative path and SHA-256.")
+            files[name] = local_file(parent, value["path"], required=False)
+            recipe_inputs[name] = value["sha256"]
+        else:
+            files[name] = local_file(parent, value)
+            recipe_inputs[name] = sha256(files[name])
+
+
 def private_recipe(path, metadata, selected, native):
     expected = dict(native, backend="fish", conversation_mode="simplex", activation="product")
     for key in ("name", "addons"):
@@ -183,19 +203,7 @@ def private_recipe(path, metadata, selected, native):
         if recipe_selection and installer["source"] == "fish":
             raise ValueError("Pin the experimental recipe adapter separately from the Fish source.")
     inputs = metadata.get("inputs", {})
-    if not isinstance(inputs, dict) or "installer" in inputs:
-        raise ValueError("Private recipe inputs must be a table of named local files.")
-    for name, value in inputs.items():
-        if not valid_name(name):
-            raise ValueError(f"Invalid private recipe input name {name!r}.")
-        if isinstance(value, dict):
-            if set(value) != {"path", "sha256"} or not valid_name(value["sha256"], SHA256):
-                raise ValueError(f"Recipe input {name} requires a relative path and SHA-256.")
-            files[name] = local_file(parent, value["path"], required=False)
-            recipe_inputs[name] = value["sha256"]
-        else:
-            files[name] = local_file(parent, value)
-            recipe_inputs[name] = sha256(files[name])
+    read_recipe_inputs(parent, inputs, files, recipe_inputs)
     return {
         "recipe": metadata["kind"],
         "sources": sources,
@@ -205,7 +213,7 @@ def private_recipe(path, metadata, selected, native):
     }, components, files
 
 
-def native_recipe(addons, willow=None):
+def resolve_addons(addons, willow):
     catalog = dict(PUBLIC_MODULES)
     sources_by_name = dict(PUBLIC_SOURCES)
     if willow is not None:
@@ -227,7 +235,111 @@ def native_recipe(addons, willow=None):
     for module in modules.values():
         source = module["source"]
         sources[source] = sources_by_name[source]
+    return sources, modules
 
+
+def fish_sources(profile, native):
+    expected = dict(native, backend="fish", conversation_mode="simplex")
+    for key in ("name", "activation", "addons"):
+        expected.pop(key)
+    details = {key: value for key, value in profile.items() if key not in {"name", "activation", "addons"}}
+    name = profile.get("name")
+    activation = profile.get("activation")
+    addons = profile.get("addons")
+    ted = activation == TED_ACTIVATION
+    if (details != expected or type(details["schema_version"]) is not int
+            or not valid_name(name, LABEL)
+            or not distinct_names(addons, LABEL)
+            or addons != [addon for addon in FISH_ADDONS if addon in addons]
+            or activation not in ("stock-hiesp", TED_ACTIVATION)
+            or ted != (name == TED_PROFILE) or (ted and tuple(addons) != FISH_ADDONS)):
+        raise ValueError("Unsupported private Fish S3 board, mode, activation or add-on selection.")
+
+    required = {"fish", "recipe"}
+    if WILLOW_ADDON in addons:
+        required.add("willow")
+    if ted:
+        required.add("product")
+    return required
+
+
+def fish_recipe(profile, private_sources, installer):
+    sources, modules = resolve_addons(profile["addons"], private_sources.get("willow"))
+    sources.update(private_sources)
+    ted = profile["activation"] == TED_ACTIVATION
+    return {
+        "recipe": FISH_RECIPE,
+        "sources": sources,
+        "modules": modules,
+        "install_order": ["xiaozhi", *modules, "livekit", *(["product"] if ted else []), "fish"],
+        "build_options": [*BUILD_OPTIONS[:-1], "disabled" if ted else BUILD_OPTIONS[-1]],
+        "installer_source": installer,
+    }
+
+
+def private_fish_recipe(path, metadata, profile, native):
+    required = fish_sources(profile, native)
+    if metadata.keys() != {"kind", "sources", "installer", "contract", "component_lock", "inputs"}:
+        raise ValueError("Declare composed Fish source pins, installer, component lock and LiveKit input.")
+    pins = metadata["sources"]
+    if not isinstance(pins, dict) or pins.keys() != required:
+        raise ValueError("Private Fish sources must match the selection: " + ", ".join(sorted(required)) + ".")
+    pins = {name: private_source(name, value) for name, value in pins.items()}
+
+    installer = metadata["installer"]
+    if not isinstance(installer, dict) or installer.get("source") != "recipe":
+        raise ValueError("Pin the composed Fish installer separately under the recipe source.")
+    installer = pinned_installer(installer, pins)
+    parent = path.parent.resolve()
+    adapter = local_file(parent, metadata["contract"]).read_bytes()
+    if hashlib.sha256(adapter).hexdigest() != installer["sha256"]:
+        raise ValueError("Recipe contract does not match the pinned installer SHA-256.")
+    check_recipe_contract(adapter, {"kind": FISH_RECIPE})
+
+    inputs = metadata["inputs"]
+    if not isinstance(inputs, dict) or inputs.keys() != {"livekit"} or not isinstance(inputs["livekit"], dict):
+        raise ValueError("Declare the LiveKit archive path and SHA-256 as the only composed Fish recipe input.")
+    files = {}
+    recipe_inputs = {"installer": installer["sha256"]}
+    read_recipe_inputs(parent, inputs, files, recipe_inputs)
+    components = local_file(parent, metadata["component_lock"])
+    return dict(fish_recipe(profile, pins, installer), recipe_inputs=recipe_inputs), components, files
+
+
+def validate_fish_identity(identity, native):
+    required = fish_sources(identity["profile"], native)
+    sources = identity["sources"]
+    pins = {name: private_source(name, sources[name]) for name in required}
+    installer = pinned_installer(identity["installer_source"], pins)
+    if installer["source"] != "recipe":
+        raise ValueError("Invalid composed Fish installer source in provenance.")
+
+    expected = fish_recipe(identity["profile"], pins, installer)
+    for source in sources.keys() & PUBLIC_SOURCES.keys():
+        pin = private_source(source, sources[source])
+        # A receipt retains the public module revisions it built with.
+        if source in expected["sources"]:
+            expected["sources"][source] = dict(expected["sources"][source], revision=pin["revision"])
+
+    metadata = {"profile", "distribution", "schema_version", "builder_sha256", "catalog_sha256"}
+    catalog = {key: value for key, value in identity.items() if key not in metadata}
+    inputs = catalog["recipe_inputs"]
+    if (type(identity["schema_version"]) is not int or identity["schema_version"] != 1
+            or identity["distribution"] != "private"
+            or not valid_name(identity["builder_sha256"], SHA256)
+            or fingerprint(catalog) != identity["catalog_sha256"]
+            or catalog.keys() != expected.keys() | {"sdk", "component_lock_sha256", "partition_sha256",
+                                                   "recipe_inputs"}
+            or any(expected[key] != catalog[key] for key in expected)
+            or catalog["sdk"] != SDK or catalog["partition_sha256"] != PARTITION_SHA
+            or not valid_name(catalog["component_lock_sha256"], SHA256)
+            or not isinstance(inputs, dict) or inputs.keys() != {"installer", "livekit"}
+            or inputs["installer"] != installer["sha256"] or not valid_name(inputs["livekit"], SHA256)):
+        raise ValueError("Invalid composed Fish catalog, distribution or selection in provenance.")
+
+
+def native_recipe(addons, willow=None):
+    sources, modules = resolve_addons(addons, willow)
     installers = []
     if "animated-faces" in modules:
         installers.append({"source": "faces", "path": "tools/apply_xiaozhi.py", "options": []})
@@ -328,8 +440,13 @@ def resolve(path):
         recipe = native_recipe(addons)
     else:
         distribution = "private"
-        resolver = (private_native_recipe if isinstance(private, dict)
-                    and private.get("kind") == NATIVE_RECIPE else private_recipe)
+        kind = private.get("kind") if isinstance(private, dict) else None
+        if kind == NATIVE_RECIPE:
+            resolver = private_native_recipe
+        elif kind == FISH_RECIPE:
+            resolver = private_fish_recipe
+        else:
+            resolver = private_recipe
         recipe, components, files = resolver(path, private, profile, native)
 
     catalog = {

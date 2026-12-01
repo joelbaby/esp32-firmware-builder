@@ -27,7 +27,7 @@ def main():
         command.add_argument("--source", metavar="ID=PATH", action="append", default=[],
                              help="Read the pinned commit from a local Git checkout")
         command.add_argument("--override", metavar="fish=PATH", action="append", default=[],
-                             help="Snapshot local Fish source for an experimental build")
+                             help="Snapshot local Fish source for a development run")
         if name == "build":
             command.add_argument("--managed-components", type=Path,
                                  help="Reuse verified components from an existing assembly")
