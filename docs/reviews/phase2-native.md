@@ -17,9 +17,12 @@ All 24 builder tests passed with retained source and authenticated component
 fixtures, exercising eight native assemblies. Four real public profile assemblies
 also passed; Base and Faces exactly match retained firmware input trees and their
 compilation can be reused. Six changed or previously unvalidated combinations
-require fresh firmware acceptance. No hardware or cloud acceptance is implied.
+subsequently passed fresh GitHub-input firmware compilation and verification. No hardware or cloud acceptance is implied.
 
 The final catalog selects independently reviewed public Sounds source
-`fff28916b04327599652d5f50e37ba2187359b7d`. Final private profile/lock generation,
-remote acquisition and firmware evidence remain delivery gates. See the
-[reconciliation](../phase2-reconciliation.md) for the agreed acceptance boundary.
+`fff28916b04327599652d5f50e37ba2187359b7d`. Final private profile/lock generation passed a second paired data audit:
+all ten locks match, public selections contain no private source, and the private
+contract/installer bytes match the published Git objects. The final 24-test run
+uses the actual published pins with no skips (38.243 seconds). All six fresh builds
+and the two reused rows pass the privacy, selection, resource and partition checks.
+See [acceptance](../phase2-acceptance.md) and the [reconciliation](../phase2-reconciliation.md).

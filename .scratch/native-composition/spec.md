@@ -82,3 +82,11 @@ The user accepted three slices: public composition; generic playback ownership
 and private consumer migration; private composition with acceptance/delivery
 blocked by both. Phase 1 is accepted and must remain usable at its pinned revision.
 The final report marks each Phase 2 acceptance criterion met or blocked.
+
+Final outcome: [Phase 2 acceptance](../../docs/phase2-acceptance.md). Six fresh builds and two matching historical builds cover all eight profiles. Phase 3 remains unstarted.
+
+## Comments
+
+Resolution: completed
+
+Completion takes effect with the merge of builder PR #2 and the coordinated owning-module PRs. Evidence is linked in the Phase 2 acceptance report.

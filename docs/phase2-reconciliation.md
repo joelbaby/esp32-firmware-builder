@@ -1,5 +1,7 @@
 # Phase 2 acceptance reconciliation
 
+Final results: [Phase 2 acceptance](phase2-acceptance.md).
+
 Scope confirmed 1 December 2026: native Xiaozhi v2.6.0 on the existing S3
 bread-compact-wifi-128x64 board, with optional Faces, public Sounds and private
 Willow. Phase 3 Fish optionality is excluded. This phase assembles independently
@@ -25,5 +27,5 @@ cloud sessions or upstream upgrades are included.
 Approved internal slices are public native composition; generic playback hooks
 with private consumer migration; and private composition/acceptance/delivery
 blocked by both. Tests use the existing CLI, installer commands, assembly/build
-outputs and module host-test entry points. The final acceptance report will mark
-each requirement met or blocked with its evidence.
+outputs and module host-test entry points. The final acceptance report marks
+each requirement with its evidence and delivery links.
