@@ -10,9 +10,10 @@ import tempfile
 import tomllib
 
 from .profile import (
-    COMMIT, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, SHA256, WILLOW_ADDON,
-    WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES, fingerprint, native_recipe,
-    private_source, sha256, valid_name, write_json,
+    COMMIT, FISH_RECIPE, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, PUBLIC_SOURCES, SHA256,
+    TED_ACTIVATION, WILLOW_ADDON, WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES,
+    check_recipe_contract, fingerprint, native_recipe, private_source, sha256,
+    valid_name, validate_fish_identity, write_json,
 )
 
 
@@ -43,6 +44,29 @@ BOARD_CONFIG = {
     'CONFIG_OLED_SSD1306_128X64=y',
     'CONFIG_LANGUAGE_EN_US=y',
 }
+
+
+ADDON_FILES = {
+    "animated-faces": ("components/animated_faces/CMakeLists.txt",),
+    "shared_playback": (".local-sounds-shared-playback.json", "main/audio/local_audio_source.h"),
+    "local-sounds": (".local-sounds-sounds.json", "main/audio/tone_noise_generator.cc"),
+    WILLOW_ADDON: (".wish-willow.json", "main/audio/willow_source.cc", "main/assets/local/willow.ogg"),
+}
+FISH_FILES = (
+    "components/livekit/CMakeLists.txt",
+    "main/protocols/fish_protocol.cc",
+    "main/protocols/fish_speaker_volume.cc",
+    "main/wake_session.h",
+)
+FISH_SOUNDS_FILES = ("main/protocols/fish_sounds.cc",)
+PRODUCT_WAKE_FILES = (
+    "main/hey_ted.tflite",
+    "main/ted_how_you_going.tflite",
+    "main/audio/hey_ted_model.cc",
+    "main/audio/hey_ted_features.cc",
+)
+FISH_SDK_INCREASES = {"CONFIG_WS_BUFFER_SIZE=8192", "CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=8192"}
+FISH_OVERRIDE_INSTALLER = {"experimental": "tools/install.py", FISH_RECIPE: "tools/install_composed.py"}
 
 
 def git_environment(public):
@@ -106,14 +130,15 @@ def source_locations(items, identity):
 def fish_override_location(items, identity, output):
     if not items:
         return None
-    if identity["recipe"] != "experimental":
-        raise ValueError("Fish overrides are only supported by experimental profiles.")
+    installer = FISH_OVERRIDE_INSTALLER.get(identity["recipe"])
+    if installer is None:
+        raise ValueError("Fish overrides are only supported by experimental profiles or composed Fish profiles.")
     name, separator, location = items[0].partition("=")
     if len(items) != 1 or not separator or name != "fish" or not location:
         raise ValueError("--override expects one fish=PATH to a local Fish source directory.")
     path = Path(location).resolve()
-    if not path.is_dir() or not (path / "tools/install.py").is_file():
-        raise ValueError(f"Fish override at {path} must contain tools/install.py.")
+    if not path.is_dir() or not (path / installer).is_file():
+        raise ValueError(f"Fish override at {path} must contain {installer}.")
     if output.is_relative_to(path) or path.is_relative_to(output):
         raise ValueError("Fish override and output must be separate directories.")
     return path
@@ -225,6 +250,25 @@ def validate_build(source, identity):
     required = set(BOARD_CONFIG)
     if identity["profile"]["backend"] == "xiaozhi":
         required.update({"CONFIG_USE_AFE_WAKE_WORD=y", "CONFIG_SR_WN_WN9_HIESP=y"})
+        if config & FISH_SDK_INCREASES:
+            raise ValueError("Native build contains Fish SDK buffer or stack settings.")
+    elif identity["recipe"] == FISH_RECIPE:
+        required.update(FISH_SDK_INCREASES | {
+            "CONFIG_MBEDTLS_SSL_PROTO_DTLS=y", "CONFIG_MBEDTLS_SSL_DTLS_SRTP=y",
+            "CONFIG_MBEDTLS_X509_CREATE_C=y", "CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y",
+        })
+        ted = identity["profile"]["activation"] == TED_ACTIVATION
+        if ted:
+            required.add("CONFIG_WAKE_WORD_DISABLED=y")
+        else:
+            required.update({"CONFIG_USE_AFE_WAKE_WORD=y", "CONFIG_SR_WN_WN9_HIESP=y"})
+        validate_feature_setting(config, "CONFIG_WAKE_WORD_DISABLED", "y" if ted else "n")
+        validate_feature_setting(config, "CONFIG_USE_AFE_WAKE_WORD", "n" if ted else "y")
+        validate_feature_setting(config, "CONFIG_WISH_WILLOW",
+                                 "y" if WILLOW_ADDON in identity["modules"] else "n")
+        for key in ("CONFIG_USE_DEVICE_AEC", "CONFIG_USE_SERVER_AEC", "CONFIG_SEND_WAKE_WORD_DATA",
+                    "CONFIG_WAKE_WORD_DETECTION_IN_LISTENING"):
+            validate_feature_setting(config, key, "n")
     missing = sorted(required - config)
     if missing:
         raise ValueError(f"The build is missing required settings {', '.join(missing)}.")
@@ -232,12 +276,7 @@ def validate_build(source, identity):
     if identity["recipe"] == NATIVE_RECIPE:
         declared = identity.get("private_native", {}).get("sdkconfig", {"CONFIG_WISH_WILLOW": "n"})
         for key, expected in declared.items():
-            assignments = {line for line in config if line.startswith(f"{key}=")}
-            valid = assignments == {f"{key}=y"} if expected == "y" else (
-                not assignments or assignments == {f"{key}=n"}
-            )
-            if not valid:
-                raise ValueError(f"The build does not match the selected feature setting {key}={expected}.")
+            validate_feature_setting(config, key, expected)
 
     # The stock 16 MiB layout has 0x3f0000-byte OTA slots and 0x800000 bytes for assets.
     for relative, limit in (("build/xiaozhi.bin", 0x3F0000),
@@ -247,12 +286,22 @@ def validate_build(source, identity):
             raise ValueError(f"{relative} has {size} bytes and cannot fit its partition.")
 
 
+def validate_feature_setting(config, key, expected):
+    assignments = {line for line in config if line.startswith(f"{key}=")}
+    valid = assignments == {f"{key}=y"} if expected == "y" else (
+        not assignments or assignments == {f"{key}=n"}
+    )
+    if not valid:
+        raise ValueError(f"The build does not match the selected feature setting {key}={expected}.")
+
+
 def native_identity(identity):
     """Validate the native catalog embedded in a receipt, including the Phase 1 Base shape."""
     profile = identity["profile"]
     if identity["recipe"] != NATIVE_RECIPE and profile["backend"] != "xiaozhi":
         if (identity["recipe"] not in ("reference", "experimental")
-                or profile["backend"] != "fish" or identity["distribution"] != "private"):
+                or profile["backend"] != "fish" or profile["activation"] != "product"
+                or identity["distribution"] != "private" or "modules" in identity):
             raise ValueError("Unrecognized firmware recipe or distribution in provenance.")
         return False
 
@@ -302,30 +351,39 @@ def validate_source(source, identity, native):
         raise ValueError("The assembled component lock differs from the pinned component lock.")
     if sha256(source / PARTITION) != identity["partition_sha256"]:
         raise ValueError("The assembly modified the stock partition table.")
-    if native:
-        outputs = {
-            "animated-faces": ("components/animated_faces/CMakeLists.txt",),
-            "shared_playback": (".local-sounds-shared-playback.json", "main/audio/local_audio_source.h"),
-            "local-sounds": (".local-sounds-sounds.json", "main/audio/tone_noise_generator.cc"),
-            WILLOW_ADDON: (".wish-willow.json", "main/audio/willow_source.cc", "main/assets/local/willow.ogg"),
-        }
-        for module, paths in outputs.items():
-            selected = module in identity.get("modules", {})
-            for path in paths:
-                entry = source / path
-                present = entry.exists() or entry.is_symlink()
-                if selected != present or (selected and (not entry.is_file() or entry.is_symlink())):
-                    expected = "present" if selected else "absent"
-                    raise ValueError(f"Expected {path} to be {expected} for this module selection.")
+    composed = identity["recipe"] == FISH_RECIPE
+    if native or composed:
+        modules = identity.get("modules", {})
+        for module, paths in ADDON_FILES.items():
+            validate_file_selection(source, paths, module in modules)
+        validate_file_selection(source, FISH_FILES, composed)
+        validate_file_selection(source, FISH_SOUNDS_FILES, composed and "local-sounds" in modules)
+        ted = composed and identity["profile"]["activation"] == TED_ACTIVATION
+        validate_file_selection(source, PRODUCT_WAKE_FILES, ted)
+        code = (source / "main/application.cc").read_text(encoding="utf-8")
+        fish_backend = "std::make_unique<FishProtocol>()" in code
+        native_backend = any(f"std::make_unique<{protocol}>()" in code
+                             for protocol in ("MqttProtocol", "WebsocketProtocol"))
+        if fish_backend != composed or native_backend != native:
+            raise ValueError("The source does not select the requested conversation backend.")
 
 
-def validate_checkout(checkout, revision):
+def validate_file_selection(source, paths, selected):
+    for path in paths:
+        entry = source / path
+        present = entry.exists() or entry.is_symlink()
+        if selected != present or (selected and (not entry.is_file() or entry.resolve() != entry)):
+            expected = "present" if selected else "absent"
+            raise ValueError(f"Expected {path} to be {expected} for this module selection.")
+
+
+def validate_checkout(checkout, revision, label="native"):
     def mismatch():
-        return ValueError(f"The acquired native source {checkout.name} differs from the selected commit.")
+        return ValueError(f"The acquired {label} source {checkout.name} differs from the selected commit.")
 
     metadata = checkout / ".git"
     if checkout.resolve() != checkout or not metadata.is_dir() or metadata.is_symlink():
-        raise ValueError(f"Expected an acquired Git checkout for native source {checkout.name}.")
+        raise ValueError(f"Expected an acquired Git checkout for {label} source {checkout.name}.")
     actual = git("-C", checkout, "rev-parse", "HEAD", capture=True, public=True).strip()
     if actual != revision:
         raise mismatch()
@@ -402,10 +460,41 @@ def validate_native_inputs(output, identity):
         raise ValueError("Declared SDK configuration differs from the acquired private native contract.")
 
 
+def validate_fish_inputs(output, identity, overridden):
+    inputs = output / "inputs"
+    if not inputs.is_dir() or inputs.is_symlink():
+        raise ValueError("Expected a directory for acquired composed Fish inputs.")
+    sources = identity["sources"]
+    if {entry.name for entry in inputs.iterdir()} != sources.keys():
+        raise ValueError("Acquired composed Fish inputs do not match the selected sources.")
+    for name, metadata in sources.items():
+        if name != "fish" or not overridden:
+            validate_checkout(inputs / name, metadata["revision"], "composed Fish")
+
+    installer = identity["installer_source"]
+    path = inputs / installer["source"] / installer["path"]
+    if path.resolve() != path or not path.is_file() or sha256(path) != installer["sha256"]:
+        raise ValueError("Pinned composed Fish installer does not match its selected source and SHA-256.")
+    check_recipe_contract(path.read_bytes(), {"kind": FISH_RECIPE})
+
+
+def validate_recipe_staging(output, identity):
+    recipe = output / "recipe"
+    selection = recipe / "selection.json"
+    if identity["recipe"] == FISH_RECIPE:
+        if selection.resolve() != selection or json.loads(selection.read_text(encoding="utf-8")) != identity:
+            raise ValueError("Recipe selection does not match provenance.")
+    for relative, expected in identity.get("recipe_inputs", {}).items():
+        path = recipe / relative
+        if (identity["recipe"] == FISH_RECIPE and path.resolve() != path) or sha256(path) != expected:
+            raise ValueError(f"Recipe input {relative} does not match provenance.")
+
+
 def assemble(identity, components, files, output, locations, component_seeds, override=None):
     compile_firmware = component_seeds is not None
     public = identity["distribution"] == "public"
     native = identity["recipe"] == NATIVE_RECIPE
+    composed = identity["recipe"] == FISH_RECIPE
     for name, path in files.items():
         if not path.is_file():
             raise ValueError(f"Missing recipe input {name} at {path}.")
@@ -420,7 +509,7 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
         if name == "fish" and override is not None:
             snapshot_fish(override, destination, override_sha)
         else:
-            public_source = public or (native and name != "willow")
+            public_source = public or ((native or composed) and (name in PUBLIC_SOURCES or name == "xiaozhi"))
             acquire(destination, locations.get(name, metadata["url"]), metadata["revision"], public_source)
     if native:
         validate_checkout(source, identity["sources"]["xiaozhi"]["revision"])
@@ -434,6 +523,9 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
             )
     else:
         recipe.mkdir()
+        if composed:
+            validate_fish_inputs(output, identity, overridden=override is not None)
+            write_json(recipe / "selection.json", identity)
         if installer := identity.get("installer_source"):
             checkout = output / "inputs" / installer["source"]
             path = (checkout / installer["path"]).resolve()
@@ -445,13 +537,14 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
             shutil.copyfile(path, copied)
             if sha256(copied) != identity["recipe_inputs"][key]:
                 raise ValueError(f"Recipe input {key} changed during assembly.")
-        subprocess.run(["bash", recipe / "installer", "assemble", source, output], check=True)
+        env = dict(git_environment(True), PYTHONDONTWRITEBYTECODE="1") if composed else None
+        subprocess.run(["bash", recipe / "installer", "assemble", source, output], env=env, check=True)
 
     revision = git("-C", source, "rev-parse", "HEAD", capture=True, public=True).strip()
     if revision != identity["sources"]["xiaozhi"]["revision"]:
         raise ValueError("Assembly did not retain the pinned Xiaozhi base.")
-    if not native or ("animated-faces" not in identity["modules"]
-                      and not (source / "dependencies.lock").exists()):
+    if not composed and (not native or ("animated-faces" not in identity["modules"]
+                                       and not (source / "dependencies.lock").exists())):
         shutil.copyfile(components, source / "dependencies.lock")
     validate_source(source, identity, native)
     digest = tree_digest(source, GENERATED)
@@ -459,8 +552,10 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
     if compile_firmware:
         for name, seed in component_seeds.items():
             shutil.copytree(seed, source / "managed_components" / name)
-        env = dict(git_environment(True) if native else os.environ, IDF_COMPONENT_CHECK_NEW_VERSION="0",
+        env = dict(git_environment(True) if native or composed else os.environ, IDF_COMPONENT_CHECK_NEW_VERSION="0",
                    IDF_COMPONENT_STRICT_CHECKSUM="1", IDF_COMPONENT_OVERWRITE_MANAGED_COMPONENTS="0")
+        if composed:
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
         if native:
             command = [sys.executable, "scripts/build.py", *identity["build_options"]]
         else:
@@ -477,6 +572,9 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
     excluded = BUILD_GENERATED if compile_firmware else GENERATED
     if tree_digest(source, excluded) != digest:
         raise ValueError("Build changed assembled source outside generated output paths.")
+    if composed:
+        validate_fish_inputs(output, identity, overridden=override is not None)
+        validate_recipe_staging(output, identity)
     overrides = {}
     if override is not None:
         check_fish_snapshot(output / "inputs" / "fish", override_sha)
@@ -505,19 +603,23 @@ def verify(output):
         if receipt.get("development_only", False) is not bool(overrides):
             raise ValueError("Invalid development marker in provenance.")
         if overrides:
-            if identity["recipe"] != "experimental" or set(overrides) != {"fish"}:
+            if identity["recipe"] not in FISH_OVERRIDE_INSTALLER or set(overrides) != {"fish"}:
                 raise ValueError("Unexpected override in provenance.")
             check_fish_snapshot(output / "inputs" / "fish", overrides["fish"]["tree_sha256"])
-        native = native_identity(identity)
+        if identity["recipe"] == FISH_RECIPE:
+            catalog = tomllib.loads(NATIVE_PROFILE.read_text(encoding="utf-8"))
+            validate_fish_identity(identity, catalog)
+            validate_fish_inputs(output, identity, overridden=bool(overrides))
+            native = False
+        else:
+            native = native_identity(identity)
         validate_source(source, identity, native)
         if native:
             validate_native_inputs(output, identity)
         revision = git("-C", source, "rev-parse", "HEAD", capture=True, public=True).strip()
         if revision != identity["sources"]["xiaozhi"]["revision"]:
             raise ValueError("Assembled Xiaozhi revision does not match provenance.")
-        for relative, expected in identity.get("recipe_inputs", {}).items():
-            if sha256(output / "recipe" / relative) != expected:
-                raise ValueError(f"Recipe input {relative} does not match provenance.")
+        validate_recipe_staging(output, identity)
         artifacts = receipt["artifact_sha256"]
         if phase == "build":
             if set(artifacts) != set(ARTIFACTS):

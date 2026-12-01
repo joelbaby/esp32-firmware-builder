@@ -66,14 +66,16 @@ A successful run writes `provenance.json` and the generated tree under `source/`
 A successful compile includes the app and merged images in `source/build/`.
 Verification checks source, configuration and artifact digests. Native add-on
 checkouts must contain the exact pinned Git files and executable modes.
-The build also
-checks that the application and generated assets fit the pinned partitions.
+The build also checks that the application and generated assets fit the pinned
+partitions.
 Firmware compilation and verification are software checks.
 
-See [external recipe integration](docs/external-recipes.md) for the private
-profile interface.
+See [external recipe integration](docs/external-recipes.md) for private Fish
+Simplex composition, pinned inputs, development overrides and lock refreshes.
 
 See [private native integration](docs/private-native.md) for using compatible
 profiles supplied by a private add-on owner.
 
 Validation and delivery: [Phase 2 acceptance](docs/phase2-acceptance.md).
+
+[Phase 3 acceptance](docs/phase3-acceptance.md) covers Fish optionality and the native isolation check.
