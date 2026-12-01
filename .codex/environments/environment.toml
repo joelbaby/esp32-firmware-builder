@@ -1,0 +1,15 @@
+version = 1
+name = "Firmware builder"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Test public profiles"
+icon = "test"
+command = "python3 tools/release.py test"
+
+[[actions]]
+name = "Build public firmware"
+icon = "tool"
+command = '''python3 tools/release.py build --prerequisites "${FIRMWARE_PREREQUISITES:?set to prepared public prerequisites}" --output "${FIRMWARE_OUTPUT:?set to a new public output directory}"'''

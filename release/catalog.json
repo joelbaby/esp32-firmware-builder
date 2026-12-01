@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "visibility": "public",
+  "profiles": {
+    "native-s3-faces-sounds": "1bd14c26449b0d76299d791c58262a129b742d9e04c7ce858c7abf77383cf64c",
+    "native-s3-faces": "bc74b560087ad5fb8c055434816a1df0eb8b6f72725e6bbf9a0bf5396156bfcf",
+    "native-s3-sounds": "b1d4182a5c35f25652fb7b21812f4f0159c98befcd98fe15dcd01e9a0a1f5f7c",
+    "native-s3": "e6a8f3291297139f77fbb5a718e1bd1fb3354a099b35f5f09f57eb46c6b504de"
+  },
+  "versions": [
+    {
+      "source": "xiaozhi",
+      "roles": [
+        "xiaozhi"
+      ],
+      "url": "https://github.com/78/xiaozhi-esp32.git",
+      "revision": "4de00aed740595a8713b01f8332b9b2cf30685bc",
+      "version": "2.6.0",
+      "publication": "tagged",
+      "tag": "v2.6.0"
+    },
+    {
+      "source": "faces",
+      "roles": [
+        "faces"
+      ],
+      "url": "https://github.com/joelbaby/esp32-oled-animated-faces.git",
+      "revision": "b32f91021d41bece84ef8179a9a2c558c6837623",
+      "version": "0.1.0-rc3.builder.1",
+      "publication": "tagged",
+      "tag": "v0.1.0-rc3.builder.1"
+    },
+    {
+      "source": "sounds",
+      "roles": [
+        "sounds"
+      ],
+      "url": "https://github.com/joelbaby/esp32-local-sounds.git",
+      "revision": "fff28916b04327599652d5f50e37ba2187359b7d",
+      "version": "0.2.0",
+      "publication": "withheld",
+      "reason": "The existing commit supplies playback and optional generators. The musical fixture has no recorded redistribution clearance. Full Sounds packaging is withheld."
+    }
+  ],
+  "standalone_packages": [
+    {
+      "name": "shared-playback",
+      "url": "https://github.com/joelbaby/esp32-local-sounds.git",
+      "tag": "shared-playback-v0.1.0",
+      "revision": "b97b825e35c90ae5052376ab7dca7bf7183efce1",
+      "source_revision": "fff28916b04327599652d5f50e37ba2187359b7d",
+      "scope": "Standalone reviewed Shared Playback source. Existing profile locks keep the original integration commit."
+    }
+  ]
+}
