@@ -10,3 +10,7 @@ The release check validates the eight configurations of each backend and the nam
 ## Comments
 
 See the approved [Phase 4 spec](../spec.md).
+
+Resolution: completed
+
+See the [software release evidence and the Sounds publication limit](../../../docs/phase4-acceptance.md).

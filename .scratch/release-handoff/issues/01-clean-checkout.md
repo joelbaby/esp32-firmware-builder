@@ -10,3 +10,7 @@ A maintainer activates an installed pinned toolchain, obtains exact public prere
 ## Comments
 
 See the approved [Phase 4 spec](../spec.md).
+
+Resolution: completed
+
+See the [software release evidence and the Sounds publication limit](../../../docs/phase4-acceptance.md).
