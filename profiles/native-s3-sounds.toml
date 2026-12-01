@@ -1,0 +1,9 @@
+schema_version = 1
+name = "native-s3-sounds"
+base = "xiaozhi-2.6.0"
+board = "bread-compact-wifi-128x64"
+backend = "xiaozhi"
+conversation_mode = "native"
+activation = "hiesp"
+language = "en-US"
+addons = ["local-sounds"]

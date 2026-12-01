@@ -11,10 +11,38 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path(__file__).resolve().parent
 NATIVE_PROFILE = ROOT / "profiles" / "native-s3.toml"
+PUBLIC_PROFILES = {
+    "native-s3": [],
+    "native-s3-faces": ["animated-faces"],
+    "native-s3-sounds": ["local-sounds"],
+    "native-s3-faces-sounds": ["animated-faces", "local-sounds"],
+}
 BASE = {
     "url": "https://github.com/78/xiaozhi-esp32.git",
     "revision": "4de00aed740595a8713b01f8332b9b2cf30685bc",
 }
+PUBLIC_SOURCES = {
+    "faces": {
+        "url": "https://github.com/joelbaby/esp32-oled-animated-faces.git",
+        "revision": "b32f91021d41bece84ef8179a9a2c558c6837623",
+    },
+    "sounds": {
+        "url": "https://github.com/joelbaby/esp32-local-sounds.git",
+        "revision": "fff28916b04327599652d5f50e37ba2187359b7d",
+    },
+}
+# Catalog order is installation order, with each prerequisite before its consumers.
+PUBLIC_MODULES = {
+    "animated-faces": ("faces", ()),
+    "shared_playback": ("sounds", ()),
+    "local-sounds": ("sounds", ("shared_playback",)),
+}
+NATIVE_RECIPE = "native-s3-v1"
+WILLOW_ADDON = "wish-willow"
+WILLOW_PROFILES = {f"{name}-willow": [*addons, WILLOW_ADDON]
+                   for name, addons in PUBLIC_PROFILES.items()}
+WILLOW_CONTRACT = "integrations/xiaozhi/native-s3-builder.json"
+WILLOW_INSTALLER = "tools/install_xiaozhi.py"
 SDK = {
     "target": "esp32s3",
     "revision": "9a97f6c54ec638111ce55cd36581b3c192f15207",
@@ -84,6 +112,18 @@ def check_recipe_contract(adapter, expected):
         raise ValueError("The private profile does not match its recipe contract.")
 
 
+def private_source(name, source):
+    if not valid_name(name) or not isinstance(source, dict) or set(source) != {"url", "revision"}:
+        raise ValueError(f"Invalid private source declaration {name!r}.")
+    url = urlsplit(source["url"]) if isinstance(source["url"], str) else None
+    if (not url or url.scheme != "https" or not url.hostname or not url.path
+            or url.username or url.password or url.query or url.fragment):
+        raise ValueError(f"Source {name} requires an HTTPS repository URL without credentials.")
+    if not valid_name(source["revision"], COMMIT):
+        raise ValueError(f"Source {name} requires a full 40-character commit ID.")
+    return source
+
+
 def private_recipe(path, metadata, selected, native):
     expected = dict(native, backend="fish", conversation_mode="simplex", activation="product")
     for key in ("name", "addons"):
@@ -106,15 +146,7 @@ def private_recipe(path, metadata, selected, native):
         raise ValueError("Declare private recipe sources alongside the fixed Xiaozhi base.")
     sources = {"xiaozhi": BASE}
     for name, source in extras.items():
-        if not valid_name(name) or not isinstance(source, dict) or set(source) != {"url", "revision"}:
-            raise ValueError(f"Invalid private source declaration {name!r}.")
-        url = urlsplit(source["url"]) if isinstance(source["url"], str) else None
-        if (not url or url.scheme != "https" or not url.hostname or not url.path
-                or url.username or url.password or url.query or url.fragment):
-            raise ValueError(f"Source {name} requires an HTTPS repository URL without credentials.")
-        if not valid_name(source["revision"], COMMIT):
-            raise ValueError(f"Source {name} requires a full 40-character commit ID.")
-        sources[name] = source
+        sources[name] = private_source(name, source)
 
     order = metadata["install_order"]
     if not distinct_names(order) or order[:1] != ["xiaozhi"] or not sources.keys() <= set(order):
@@ -173,6 +205,111 @@ def private_recipe(path, metadata, selected, native):
     }, components, files
 
 
+def native_recipe(addons, willow=None):
+    catalog = dict(PUBLIC_MODULES)
+    sources_by_name = dict(PUBLIC_SOURCES)
+    if willow is not None:
+        catalog[WILLOW_ADDON] = ("willow", ("shared_playback",))
+        sources_by_name["willow"] = willow
+
+    required_by = {}
+    for name, (_, requirements) in catalog.items():
+        if name in addons or name in required_by:
+            for requirement in requirements:
+                required_by.setdefault(requirement, []).append(name)
+
+    modules = {
+        name: {"source": source, "selected": name in addons, "required_by": required_by.get(name, [])}
+        for name, (source, _) in catalog.items()
+        if name in addons or name in required_by
+    }
+    sources = {"xiaozhi": BASE}
+    for module in modules.values():
+        source = module["source"]
+        sources[source] = sources_by_name[source]
+
+    installers = []
+    if "animated-faces" in modules:
+        installers.append({"source": "faces", "path": "tools/apply_xiaozhi.py", "options": []})
+    if "shared_playback" in modules:
+        part = "all" if "local-sounds" in modules else "shared-playback"
+        installers.append({
+            "source": "sounds", "path": "tools/install_xiaozhi.py", "options": ["--part", part],
+        })
+    if willow is not None:
+        installers.append({"source": "willow", "path": WILLOW_INSTALLER, "options": []})
+    return {
+        "recipe": NATIVE_RECIPE,
+        "sources": sources,
+        "modules": modules,
+        "install_order": ["xiaozhi", *modules],
+        "installers": installers,
+        "build_options": BUILD_OPTIONS,
+    }
+
+
+def native_components(addons):
+    name = "native-s3-faces" if "animated-faces" in addons else "native-s3"
+    return NATIVE_PROFILE.with_name(f"{name}.components.lock")
+
+
+def private_native_recipe(path, metadata, profile, native):
+    expected = {key: value for key, value in native.items() if key not in {"name", "addons"}}
+    details = {key: value for key, value in profile.items() if key not in {"name", "addons"}}
+    name = profile.get("name")
+    addons = profile.get("addons")
+    if (details != expected or type(details["schema_version"]) is not int
+            or not valid_name(name, LABEL)
+            or addons not in WILLOW_PROFILES.values()):
+        raise ValueError("Unsupported private native board, base, mode or add-on selection.")
+
+    if (metadata.keys() != {"kind", "sources", "contract", "contract_sha256", "installer_sha256"}
+            or not isinstance(metadata["sources"], dict) or metadata["sources"].keys() != {"willow"}
+            or not all(valid_name(metadata[key], SHA256)
+                       for key in ("contract_sha256", "installer_sha256"))):
+        raise ValueError("Declare the private native source and pinned contract and installer hashes.")
+    willow = private_source("willow", metadata["sources"]["willow"])
+
+    snapshot = local_file(path.parent.resolve(), metadata["contract"]).read_bytes()
+    if hashlib.sha256(snapshot).hexdigest() != metadata["contract_sha256"]:
+        raise ValueError("Private native contract does not match its pinned SHA-256.")
+    contract = json.loads(snapshot.decode("utf-8"))
+    supported = {
+        "schema_version": 1,
+        "base_revision": BASE["revision"],
+        "board": profile["board"],
+        "target": SDK["target"],
+        "backend": profile["backend"],
+        "conversation_mode": profile["conversation_mode"],
+        "requires": ["shared_playback"],
+    }
+    if (not isinstance(contract, dict)
+            or contract.keys() != supported.keys() | {"profiles", "public_revisions", "sdkconfig"}
+            or type(contract["schema_version"]) is not int
+            or any(contract[key] != value for key, value in supported.items())
+            or contract["profiles"] != WILLOW_PROFILES or WILLOW_PROFILES.get(name) != addons):
+        raise ValueError("Selected profile does not match the private native integration contract.")
+    recipe = native_recipe(addons, willow)
+    pins = contract["public_revisions"]
+    if (not isinstance(pins, dict) or pins.keys() != PUBLIC_SOURCES.keys()
+            or not all(valid_name(value, COMMIT) for value in pins.values())
+            or any(pins[source] != pin["revision"] for source, pin in recipe["sources"].items()
+                   if source in PUBLIC_SOURCES)):
+        raise ValueError("Private native contract is incompatible with selected public source revisions.")
+    config = contract["sdkconfig"]
+    if (not isinstance(config, dict) or config.get("CONFIG_WISH_WILLOW") != "y"
+            or any(re.fullmatch(r"CONFIG_[A-Z0-9_]+", key) is None or value not in ("y", "n")
+                   for key, value in config.items())):
+        raise ValueError("Private native contract requires valid boolean SDK configuration settings.")
+
+    recipe["private_native"] = {
+        "contract_sha256": metadata["contract_sha256"],
+        "installer_sha256": metadata["installer_sha256"],
+        "sdkconfig": config,
+    }
+    return recipe, native_components(addons), {}
+
+
 def resolve(path):
     with path.open("rb") as stream:
         profile = tomllib.load(stream)
@@ -180,20 +317,20 @@ def resolve(path):
         native = tomllib.load(stream)
     private = profile.pop("private", None)
     if private is None:
-        if profile != native or type(profile["schema_version"]) is not int:
-            raise ValueError("Unsupported profile. Choose the native-s3 catalog profile.")
+        name = profile.get("name")
+        addons = PUBLIC_PROFILES.get(name) if isinstance(name, str) else None
+        if (addons is None or profile != dict(native, name=name, addons=addons)
+                or type(profile["schema_version"]) is not int):
+            raise ValueError("Unsupported profile. Choose a public catalog profile from list.")
         distribution = "public"
-        components = NATIVE_PROFILE.with_suffix(".components.lock")
+        components = native_components(addons)
         files = {}
-        recipe = {
-            "recipe": "native-s3-v1",
-            "sources": {"xiaozhi": BASE},
-            "install_order": ["xiaozhi"],
-            "build_options": BUILD_OPTIONS,
-        }
+        recipe = native_recipe(addons)
     else:
         distribution = "private"
-        recipe, components, files = private_recipe(path, private, profile, native)
+        resolver = (private_native_recipe if isinstance(private, dict)
+                    and private.get("kind") == NATIVE_RECIPE else private_recipe)
+        recipe, components, files = resolver(path, private, profile, native)
 
     catalog = {
         **recipe,

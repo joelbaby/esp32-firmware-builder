@@ -24,6 +24,36 @@ def cli(*args, env=None, cwd=ROOT):
     )
 
 
+def acquisition_environment(path):
+    home = path / "home"
+    home.mkdir()
+    netrc = home / ".netrc"
+    netrc.write_text("machine example.org login fixture password placeholder\n")
+    wrapper = path / "git"
+    wrapper.write_text(f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if "fetch" in args:
+    with Path({str(path / "fetches")!r}).open("a") as stream:
+        environment = [os.environ.get(key) for key in ("HOME", "NETRC", "CURL_HOME")]
+        stream.write(json.dumps([args[-2], *environment]) + "\\n")
+if "checkout" in args and os.environ.get("CORRUPT_ACQUIRED_FACES") and Path(args[1]).name == "faces":
+    import subprocess
+    subprocess.run([{shutil.which("git")!r}, *args], check=True)
+    with (Path(args[1]) / "tools" / "apply_xiaozhi.py").open("a") as installer:
+        installer.write("\\nraise AssertionError('unverified installer ran')\\n")
+else:
+    os.execv({shutil.which("git")!r}, [{shutil.which("git")!r}, *args])
+""")
+    wrapper.chmod(0o755)
+    return dict(os.environ, HOME=str(home), NETRC=str(netrc), CURL_HOME=str(home),
+               PATH=f"{path}{os.pathsep}{os.environ['PATH']}")
+
+
 class ProfileCLI(unittest.TestCase):
     def test_native_plan_uses_only_public_metadata_without_an_sdk_or_git(self):
         env = dict(os.environ, PATH="/unavailable", IDF_PATH="/missing-sdk")
@@ -40,6 +70,41 @@ class ProfileCLI(unittest.TestCase):
             }},
         )
         self.assertEqual(plan["distribution"], "public")
+
+    def test_public_catalog_resolves_only_selected_modules_and_dependencies_offline(self):
+        variants = {
+            "native-s3": ([], {}, ["xiaozhi"], ["xiaozhi"]),
+            "native-s3-faces": (
+                ["animated-faces"], {}, ["xiaozhi", "faces"], ["xiaozhi", "animated-faces"],
+            ),
+            "native-s3-sounds": (
+                ["local-sounds"], {"shared_playback": ["local-sounds"]},
+                ["xiaozhi", "sounds"], ["xiaozhi", "shared_playback", "local-sounds"],
+            ),
+            "native-s3-faces-sounds": (
+                ["animated-faces", "local-sounds"], {"shared_playback": ["local-sounds"]},
+                ["xiaozhi", "faces", "sounds"],
+                ["xiaozhi", "animated-faces", "shared_playback", "local-sounds"],
+            ),
+        }
+        env = dict(os.environ, PATH="/unavailable", IDF_PATH="/missing-sdk", HOME="/missing-home")
+        result = cli("list", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f"profiles/{name}.toml" for name in variants])
+
+        for name, (addons, required, sources, order) in variants.items():
+            with self.subTest(profile=name):
+                result = cli("plan", ROOT / "profiles" / f"{name}.toml", env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = json.loads(result.stdout)
+                self.assertEqual(plan["distribution"], "public")
+                self.assertEqual(set(plan["sources"]), set(sources))
+                self.assertEqual(plan["profile"]["addons"], addons)
+                self.assertEqual(plan["install_order"], order)
+                self.assertEqual({name for name, module in plan["modules"].items()
+                                  if module["selected"]}, set(addons))
+                self.assertEqual({name: module["required_by"] for name, module in plan["modules"].items()
+                                  if module["required_by"]}, required)
 
     def test_locked_build_refuses_missing_and_stale_locks_before_using_tools(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -81,6 +146,92 @@ class ProfileCLI(unittest.TestCase):
                          env=dict(os.environ, PATH="/unavailable"), cwd=checkout)
             self.assertIn("Stale lock", result.stderr)
             self.assertFalse(output.exists())
+
+    @unittest.skipUnless(os.environ.get("FIRMWARE_BUILDER_TEST_XIAOZHI"),
+                         "set pinned local checkout paths to exercise real assemblies")
+    def test_native_assemblies_include_only_selected_layers(self):
+        names = {
+            "xiaozhi": os.environ["FIRMWARE_BUILDER_TEST_XIAOZHI"],
+            "faces": os.environ["FIRMWARE_BUILDER_TEST_FACES"],
+            "sounds": os.environ["FIRMWARE_BUILDER_TEST_SOUNDS"],
+        }
+        lock_hash = {
+            False: "819185a70b1f91907cca5fa7cb687c8149d938ce38753de8eb6665ff0a31b4e5",
+            True: "f00c94ae20e0e7d982a930a1a9efd23511609c7cba7f62709307a56cfd0c053c",
+        }
+        for suffix, faces, sounds in (("", False, False), ("-faces", True, False),
+                                      ("-sounds", False, True), ("-faces-sounds", True, True)):
+            with self.subTest(profile=suffix), tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                profile = ROOT / "profiles" / f"native-s3{suffix}.toml"
+                output = directory / "assembly"
+                selected = ["xiaozhi"]
+                if faces:
+                    selected.append("faces")
+                if sounds:
+                    selected.append("sounds")
+                locations = [value for name in selected for value in ("--source", f"{name}={names[name]}")]
+                result = cli("assemble", profile, "--locked", "--output", output, *locations)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                source = output / "source"
+                self.assertEqual((source / "components/animated_faces").is_dir(), faces)
+                for part in ("shared-playback", "sounds"):
+                    self.assertEqual((source / f".local-sounds-{part}.json").is_file(), sounds)
+                self.assertEqual(hashlib.sha256((source / "dependencies.lock").read_bytes()).hexdigest(),
+                                 lock_hash[faces])
+                inputs = output / "inputs"
+                self.assertEqual({path.name for path in inputs.iterdir()} if inputs.exists() else set(),
+                                 set(selected) - {"xiaozhi"})
+                result = cli("verify", output)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get("FIRMWARE_BUILDER_TEST_XIAOZHI"),
+                         "set pinned local checkout paths to exercise acquisition")
+    def test_public_fetch_isolates_netrc_and_verify_checks_acquired_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            env = acquisition_environment(path)
+            profile = path / NATIVE.with_name("native-s3-faces.toml").name
+            profile.write_bytes(NATIVE.with_name(profile.name).read_bytes())
+            self.assertEqual(cli("lock", profile).returncode, 0)
+            output = path / "assembly"
+            result = cli("assemble", profile, "--locked", "--output", output,
+                         "--source", f"xiaozhi={os.environ['FIRMWARE_BUILDER_TEST_XIAOZHI']}",
+                         "--source", f"faces={os.environ['FIRMWARE_BUILDER_TEST_FACES']}", env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(cli("verify", output).returncode, 0)
+            fetches = [json.loads(line) for line in (path / "fetches").read_text().splitlines()]
+            self.assertEqual(len(fetches), 2)
+            for _, git_home, git_netrc, curl_home in fetches:
+                self.assertTrue(git_home)
+                self.assertNotEqual(git_home, env["HOME"])
+                self.assertIsNone(git_netrc)
+                self.assertNotEqual(curl_home, env["HOME"])
+
+            corrupt = path / "corrupt-assembly"
+            result = cli("assemble", profile, "--locked", "--output", corrupt,
+                         "--source", f"xiaozhi={os.environ['FIRMWARE_BUILDER_TEST_XIAOZHI']}",
+                         "--source", f"faces={os.environ['FIRMWARE_BUILDER_TEST_FACES']}",
+                         env=dict(env, CORRUPT_ACQUIRED_FACES="1"))
+            self.assertIn("acquired native source faces", result.stderr)
+            self.assertFalse((corrupt / "source" / "components" / "animated_faces").exists())
+            self.assertFalse((corrupt / "provenance.json").exists())
+
+            checkout = output / "inputs" / "faces"
+            installer = checkout / "tools" / "apply_xiaozhi.py"
+            content = installer.read_bytes()
+            mode = installer.stat().st_mode
+            installer.write_bytes(content + b"\n# unexpected edit\n")
+            self.assertIn("acquired native source faces", cli("verify", output).stderr)
+            installer.write_bytes(content)
+            installer.chmod(mode ^ 0o100)
+            self.assertIn("acquired native source faces", cli("verify", output).stderr)
+            installer.chmod(mode)
+            unexpected = installer.with_name("unexpected.py")
+            unexpected.write_text("raise SystemExit()\n")
+            self.assertIn("acquired native source faces", cli("verify", output).stderr)
+            unexpected.unlink()
+            self.assertEqual(cli("verify", output).returncode, 0)
 
     def test_native_assembly_rejects_an_unselected_source(self):
         with tempfile.TemporaryDirectory() as directory:
