@@ -1,0 +1,66 @@
+{
+  "build_options": [
+    "bread-compact-wifi",
+    "--name",
+    "bread-compact-wifi-128x64",
+    "--language",
+    "en-US",
+    "--wake-word",
+    "hiesp"
+  ],
+  "builder_sha256": "3a6fc1ef912b2dfc9152876d35357a14e54a91afc3a43cd97bcd0c4c1f4146a8",
+  "catalog_sha256": "b1c376c2072c51ffa9a790e706f32e3ca1e11b5177b0114ce08f05205110ad2d",
+  "component_lock_sha256": "f00c94ae20e0e7d982a930a1a9efd23511609c7cba7f62709307a56cfd0c053c",
+  "distribution": "public",
+  "install_order": [
+    "xiaozhi",
+    "animated-faces"
+  ],
+  "installers": [
+    {
+      "options": [],
+      "path": "tools/apply_xiaozhi.py",
+      "source": "faces"
+    }
+  ],
+  "modules": {
+    "animated-faces": {
+      "required_by": [],
+      "selected": true,
+      "source": "faces"
+    }
+  },
+  "partition_sha256": "58a8787d486fe89bac4055acc310b7a0d6edd33e90c61d2ca6a705d251460333",
+  "profile": {
+    "activation": "hiesp",
+    "addons": [
+      "animated-faces"
+    ],
+    "backend": "xiaozhi",
+    "base": "xiaozhi-2.6.0",
+    "board": "bread-compact-wifi-128x64",
+    "conversation_mode": "native",
+    "language": "en-US",
+    "name": "native-s3-faces",
+    "schema_version": 1
+  },
+  "recipe": "native-s3-v1",
+  "schema_version": 1,
+  "sdk": {
+    "compiler": "xtensa-esp32s3-elf-gcc",
+    "compiler_release": "esp-15.2.0_20251204",
+    "compiler_version": "15.2.0",
+    "revision": "9a97f6c54ec638111ce55cd36581b3c192f15207",
+    "target": "esp32s3"
+  },
+  "sources": {
+    "faces": {
+      "revision": "b32f91021d41bece84ef8179a9a2c558c6837623",
+      "url": "https://github.com/joelbaby/esp32-oled-animated-faces.git"
+    },
+    "xiaozhi": {
+      "revision": "4de00aed740595a8713b01f8332b9b2cf30685bc",
+      "url": "https://github.com/78/xiaozhi-esp32.git"
+    }
+  }
+}

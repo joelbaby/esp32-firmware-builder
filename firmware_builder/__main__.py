@@ -6,7 +6,7 @@ import sys
 
 from .assembly import assemble, fish_override_location, require_sdk, source_locations, verify
 from .components import offline_seeds
-from .profile import NATIVE_PROFILE, ROOT, check_lock, lock_path, resolve, write_json
+from .profile import PUBLIC_PROFILES, check_lock, lock_path, resolve, write_json
 
 
 def main():
@@ -37,7 +37,8 @@ def main():
 
     try:
         if args.command == "list":
-            print(NATIVE_PROFILE.relative_to(ROOT))
+            for name in PUBLIC_PROFILES:
+                print(f"profiles/{name}.toml")
             return 0
         if args.command == "verify":
             print(f"Verified {verify(args.output.resolve())} at {args.output}")

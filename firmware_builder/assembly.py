@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -5,8 +6,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import tomllib
 
-from .profile import fingerprint, sha256, write_json
+from .profile import (
+    COMMIT, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, SHA256, WILLOW_ADDON,
+    WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES, fingerprint, native_recipe,
+    private_source, sha256, valid_name, write_json,
+)
 
 
 GENERATED = {".git", "build", "managed_components", "releases", "sdkconfig", "sdkconfig.old"}
@@ -24,6 +31,7 @@ ARTIFACTS = (
 )
 PARTITION = "partitions/v2/16m.csv"
 OVERRIDE_EXCLUDED = {".git"}
+PHASE1_BASE_CATALOG_SHA = "6e6ab84d9dcc40deb06ce472a5d7ba40e097c15154b73c860aff34aff0832b6e"
 BOARD_CONFIG = {
     'CONFIG_IDF_TARGET="esp32s3"',
     'CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y',
@@ -37,7 +45,7 @@ BOARD_CONFIG = {
 }
 
 
-def git(*args, capture=False, public=False):
+def git_environment(public):
     env = os.environ.copy()
     # Respect the explicit checkout even when called from a Git hook.
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -51,10 +59,22 @@ def git(*args, capture=False, public=False):
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_COUNT="0",
             GIT_ASKPASS="/bin/false",
+            GIT_TEMPLATE_DIR="",
+            GIT_NO_REPLACE_OBJECTS="1",
         )
         env.pop("GIT_CONFIG_PARAMETERS", None)
+    return env
+
+
+def git(*args, capture=False, public=False, credential_home=None, text=True):
+    env = git_environment(public)
+    if credential_home is not None:
+        # Git's HTTP transport allows libcurl's netrc lookup even with Git config disabled.
+        env.update(HOME=credential_home, CURL_HOME=credential_home, XDG_CONFIG_HOME=credential_home)
+        env.pop("NETRC", None)
     return subprocess.run(
-        ["git", *map(str, args)], check=True, text=True, capture_output=capture, env=env
+        ["git", *map(str, args)], check=True, text=text, capture_output=capture,
+        env=env,
     ).stdout
 
 
@@ -101,8 +121,13 @@ def fish_override_location(items, identity, output):
 
 def acquire(destination, remote, revision, public):
     git("init", "--quiet", destination, public=public)
-    git("-C", destination, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
-        "--depth=1", "--", remote, revision, public=public)
+    fetch = ("-C", destination, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+             "--depth=1", "--", remote, revision)
+    if public:
+        with tempfile.TemporaryDirectory(prefix="firmware-builder-git-") as home:
+            git(*fetch, public=True, credential_home=home)
+    else:
+        git(*fetch)
     git("-C", destination, "checkout", "--quiet", "--detach", "FETCH_HEAD", public=public)
     actual = git("-C", destination, "rev-parse", "HEAD", capture=True, public=public).strip()
     if actual != revision:
@@ -204,6 +229,16 @@ def validate_build(source, identity):
     if missing:
         raise ValueError(f"The build is missing required settings {', '.join(missing)}.")
 
+    if identity["recipe"] == NATIVE_RECIPE:
+        declared = identity.get("private_native", {}).get("sdkconfig", {"CONFIG_WISH_WILLOW": "n"})
+        for key, expected in declared.items():
+            assignments = {line for line in config if line.startswith(f"{key}=")}
+            valid = assignments == {f"{key}=y"} if expected == "y" else (
+                not assignments or assignments == {f"{key}=n"}
+            )
+            if not valid:
+                raise ValueError(f"The build does not match the selected feature setting {key}={expected}.")
+
     # The stock 16 MiB layout has 0x3f0000-byte OTA slots and 0x800000 bytes for assets.
     for relative, limit in (("build/xiaozhi.bin", 0x3F0000),
                             ("build/generated_assets.bin", 0x800000)):
@@ -212,17 +247,165 @@ def validate_build(source, identity):
             raise ValueError(f"{relative} has {size} bytes and cannot fit its partition.")
 
 
-def validate_source(source, identity):
+def native_identity(identity):
+    """Validate the native catalog embedded in a receipt, including the Phase 1 Base shape."""
+    profile = identity["profile"]
+    if identity["recipe"] != NATIVE_RECIPE and profile["backend"] != "xiaozhi":
+        if (identity["recipe"] not in ("reference", "experimental")
+                or profile["backend"] != "fish" or identity["distribution"] != "private"):
+            raise ValueError("Unrecognized firmware recipe or distribution in provenance.")
+        return False
+
+    metadata = {"profile", "distribution", "schema_version", "builder_sha256", "catalog_sha256"}
+    catalog = {key: value for key, value in identity.items() if key not in metadata}
+    native = tomllib.loads(NATIVE_PROFILE.read_text(encoding="utf-8"))
+    valid = (type(identity["schema_version"]) is int and identity["schema_version"] == 1
+             and valid_name(identity["builder_sha256"], SHA256)
+             and fingerprint(catalog) == identity["catalog_sha256"])
+    if "modules" not in identity:
+        if (valid and identity["catalog_sha256"] == PHASE1_BASE_CATALOG_SHA
+                and profile == native and identity["distribution"] == "public"):
+            return True
+        raise ValueError("Invalid native catalog or missing module selection in provenance.")
+
+    name, addons = profile["name"], profile["addons"]
+    willow = WILLOW_ADDON in addons
+    profiles = WILLOW_PROFILES if willow else PUBLIC_PROFILES
+    if (not valid or addons != profiles.get(name)
+            or profile != dict(native, name=name, addons=addons)):
+        raise ValueError("Invalid native catalog or profile in provenance.")
+
+    sources = identity["sources"]
+    willow_source = private_source("willow", sources["willow"]) if willow else None
+    expected = native_recipe(addons, willow_source)
+    expected_fields = expected.keys() | {"sdk", "component_lock_sha256", "partition_sha256"}
+    if willow:
+        expected_fields.add("private_native")
+    if sources.keys() != expected["sources"].keys():
+        raise ValueError("Native catalog sources do not match its module selection.")
+    # Old receipts retain their own module revisions even when a catalog pin advances.
+    expected["sources"] = {
+        source: dict(pin, revision=sources[source]["revision"])
+        if source != "xiaozhi" else pin
+        for source, pin in expected["sources"].items()
+    }
+    if (any(expected[key] != catalog[key] for key in expected)
+            or not all(valid_name(pin["revision"], COMMIT) for pin in sources.values())
+            or catalog.keys() != expected_fields):
+        raise ValueError("Native catalog does not match its module selection.")
+    return True
+
+
+def validate_source(source, identity, native):
     component_lock = source / "dependencies.lock"
     if sha256(component_lock) != identity["component_lock_sha256"]:
         raise ValueError("The assembled component lock differs from the pinned component lock.")
     if sha256(source / PARTITION) != identity["partition_sha256"]:
         raise ValueError("The assembly modified the stock partition table.")
+    if native:
+        outputs = {
+            "animated-faces": ("components/animated_faces/CMakeLists.txt",),
+            "shared_playback": (".local-sounds-shared-playback.json", "main/audio/local_audio_source.h"),
+            "local-sounds": (".local-sounds-sounds.json", "main/audio/tone_noise_generator.cc"),
+            WILLOW_ADDON: (".wish-willow.json", "main/audio/willow_source.cc", "main/assets/local/willow.ogg"),
+        }
+        for module, paths in outputs.items():
+            selected = module in identity.get("modules", {})
+            for path in paths:
+                entry = source / path
+                present = entry.exists() or entry.is_symlink()
+                if selected != present or (selected and (not entry.is_file() or entry.is_symlink())):
+                    expected = "present" if selected else "absent"
+                    raise ValueError(f"Expected {path} to be {expected} for this module selection.")
+
+
+def validate_checkout(checkout, revision):
+    def mismatch():
+        return ValueError(f"The acquired native source {checkout.name} differs from the selected commit.")
+
+    metadata = checkout / ".git"
+    if checkout.resolve() != checkout or not metadata.is_dir() or metadata.is_symlink():
+        raise ValueError(f"Expected an acquired Git checkout for native source {checkout.name}.")
+    actual = git("-C", checkout, "rev-parse", "HEAD", capture=True, public=True).strip()
+    if actual != revision:
+        raise mismatch()
+    listing = git("-C", checkout, "ls-tree", "-r", "-z", revision,
+                  capture=True, public=True, text=False)
+    expected = {}
+    for entry in listing.split(b"\0")[:-1]:
+        description, name = entry.split(b"\t", 1)
+        mode, kind, oid = description.split()
+        if kind != b"blob":
+            raise mismatch()
+        expected[os.fsdecode(name)] = (mode, oid.decode("ascii"))
+
+    for root, dirs, names in os.walk(checkout, onerror=walk_error):
+        base = Path(root)
+        if base == checkout:
+            dirs.remove(".git")
+        for name in dirs[:]:
+            if (base / name).is_symlink():
+                dirs.remove(name)
+                names.append(name)
+        for name in names:
+            path = base / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = os.readlink(os.fsencode(path))
+                blob = hashlib.sha1(f"blob {len(target)}\0".encode("ascii") + target)
+                git_mode = b"120000"
+            elif stat.S_ISREG(mode):
+                with path.open("rb") as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                    blob = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        blob.update(chunk)
+                git_mode = b"100755" if mode & stat.S_IXUSR else b"100644"
+            else:
+                raise mismatch()
+            if expected.pop(path.relative_to(checkout).as_posix(), None) != (git_mode, blob.hexdigest()):
+                raise mismatch()
+    if expected:
+        raise mismatch()
+
+
+def validate_native_inputs(output, identity):
+    willow = WILLOW_ADDON in identity.get("modules", {})
+    expected_distribution = "private" if willow else "public"
+    if (identity["distribution"] != expected_distribution
+            or willow != (WILLOW_ADDON in identity["profile"]["addons"])
+            or willow != ("willow" in identity["sources"])
+            or willow != ("private_native" in identity)):
+        raise ValueError("Native source selection does not match its privacy classification.")
+
+    inputs = output / "inputs"
+    if inputs.is_symlink():
+        raise ValueError("Expected a directory for acquired native inputs.")
+    actual = {entry.name for entry in inputs.iterdir()} if inputs.exists() else set()
+    if actual != identity["sources"].keys() - {"xiaozhi"}:
+        raise ValueError("Acquired native inputs do not match the selected sources.")
+    for name in sorted(actual):
+        validate_checkout(inputs / name, identity["sources"][name]["revision"])
+    if not willow:
+        return
+    checkout = inputs / "willow"
+    metadata = identity["private_native"]
+    for name, path in (("contract", WILLOW_CONTRACT), ("installer", WILLOW_INSTALLER)):
+        file = checkout / path
+        if (file.resolve() != file or not file.is_file()
+                or sha256(file) != metadata[f"{name}_sha256"]):
+            raise ValueError(f"Private native {name} does not match its pinned SHA-256.")
+    contract = json.loads((checkout / WILLOW_CONTRACT).read_text(encoding="utf-8"))
+    if contract["profiles"] != WILLOW_PROFILES:
+        raise ValueError("Acquired Willow contract does not declare the four private native profile selections.")
+    if contract["sdkconfig"] != metadata["sdkconfig"]:
+        raise ValueError("Declared SDK configuration differs from the acquired private native contract.")
 
 
 def assemble(identity, components, files, output, locations, component_seeds, override=None):
     compile_firmware = component_seeds is not None
     public = identity["distribution"] == "public"
+    native = identity["recipe"] == NATIVE_RECIPE
     for name, path in files.items():
         if not path.is_file():
             raise ValueError(f"Missing recipe input {name} at {path}.")
@@ -233,12 +416,23 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
     source = output / "source"
     recipe = output / "recipe"
     for name, metadata in identity["sources"].items():
-        destination = source if public else output / "inputs" / name
+        destination = source if native and name == "xiaozhi" else output / "inputs" / name
         if name == "fish" and override is not None:
             snapshot_fish(override, destination, override_sha)
         else:
-            acquire(destination, locations.get(name, metadata["url"]), metadata["revision"], public)
-    if not public:
+            public_source = public or (native and name != "willow")
+            acquire(destination, locations.get(name, metadata["url"]), metadata["revision"], public_source)
+    if native:
+        validate_checkout(source, identity["sources"]["xiaozhi"]["revision"])
+        validate_native_inputs(output, identity)
+        for installer in identity["installers"]:
+            path = output / "inputs" / installer["source"] / installer["path"]
+            subprocess.run(
+                [sys.executable, path, source, "--target", identity["sdk"]["target"],
+                 *installer["options"]],
+                cwd=source, env=dict(git_environment(True), PYTHONDONTWRITEBYTECODE="1"), check=True,
+            )
+    else:
         recipe.mkdir()
         if installer := identity.get("installer_source"):
             checkout = output / "inputs" / installer["source"]
@@ -256,16 +450,18 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
     revision = git("-C", source, "rev-parse", "HEAD", capture=True, public=True).strip()
     if revision != identity["sources"]["xiaozhi"]["revision"]:
         raise ValueError("Assembly did not retain the pinned Xiaozhi base.")
-    shutil.copyfile(components, source / "dependencies.lock")
-    validate_source(source, identity)
+    if not native or ("animated-faces" not in identity["modules"]
+                      and not (source / "dependencies.lock").exists()):
+        shutil.copyfile(components, source / "dependencies.lock")
+    validate_source(source, identity, native)
     digest = tree_digest(source, GENERATED)
     artifacts = {}
     if compile_firmware:
         for name, seed in component_seeds.items():
             shutil.copytree(seed, source / "managed_components" / name)
-        env = dict(os.environ, IDF_COMPONENT_CHECK_NEW_VERSION="0",
+        env = dict(git_environment(True) if native else os.environ, IDF_COMPONENT_CHECK_NEW_VERSION="0",
                    IDF_COMPONENT_STRICT_CHECKSUM="1", IDF_COMPONENT_OVERWRITE_MANAGED_COMPONENTS="0")
-        if public:
+        if native:
             command = [sys.executable, "scripts/build.py", *identity["build_options"]]
         else:
             command = ["bash", recipe / "installer", "build", source, output]
@@ -277,7 +473,7 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
                 raise ValueError(f"Empty output {name}.")
             artifacts[name] = sha256(path)
 
-    validate_source(source, identity)
+    validate_source(source, identity, native)
     excluded = BUILD_GENERATED if compile_firmware else GENERATED
     if tree_digest(source, excluded) != digest:
         raise ValueError("Build changed assembled source outside generated output paths.")
@@ -312,7 +508,10 @@ def verify(output):
             if identity["recipe"] != "experimental" or set(overrides) != {"fish"}:
                 raise ValueError("Unexpected override in provenance.")
             check_fish_snapshot(output / "inputs" / "fish", overrides["fish"]["tree_sha256"])
-        validate_source(source, identity)
+        native = native_identity(identity)
+        validate_source(source, identity, native)
+        if native:
+            validate_native_inputs(output, identity)
         revision = git("-C", source, "rev-parse", "HEAD", capture=True, public=True).strip()
         if revision != identity["sources"]["xiaozhi"]["revision"]:
             raise ValueError("Assembled Xiaozhi revision does not match provenance.")
