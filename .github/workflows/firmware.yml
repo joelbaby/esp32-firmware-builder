@@ -1,0 +1,58 @@
+name: Public locked firmware
+run-name: ${{ vars.FIRMWARE_RUNNER_READY == 'true' && 'Public firmware gate' || 'Public firmware gate unavailable (dedicated runner disabled)' }}
+on:
+  push:
+    branches: [main]
+    paths: ['firmware_builder/**', 'profiles/**', 'release/**', 'tools/*.py', '.github/workflows/firmware.yml']
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'For an affected build, enter source=full-reviewed-commit. Leave empty for the full release lane.'
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  unavailable:
+    if: vars.FIRMWARE_RUNNER_READY != 'true' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "::error::Firmware gate unavailable. Dispatch from the default branch with its dedicated public S3 runner online and enabled."
+          exit 1
+  firmware:
+    if: vars.FIRMWARE_RUNNER_READY == 'true' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, firmware-public-s3]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compile and verify the selected public combinations
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source "${IDF_PATH:?activate the pinned SDK on this runner}/export.sh"
+          work=$(mktemp -d "$RUNNER_TEMP/firmware-public.XXXXXX")
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # A reviewed release request always runs this entire lane.
+            if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- release/request.json; then
+              args+=(--since "$BEFORE")
+            fi
+          elif [[ -n "$CANDIDATE" ]]; then
+            args+=(--candidate "$CANDIDATE")
+          fi
+          python3 tools/release.py plan --remote-tags "${args[@]}" > "$work/plan.json"
+          if [[ $(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$work/plan.json") == 0 ]]; then
+            echo 'No issued firmware input changed. No firmware compiled.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 tools/release.py prepare "${args[@]}" --prerequisites "$work/inputs"
+          python3 tools/release.py build "${args[@]}" --prerequisites "$work/inputs" --output "$work/result"
+          cat "$work/result/verified.json" >> "$GITHUB_STEP_SUMMARY"

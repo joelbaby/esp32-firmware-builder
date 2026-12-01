@@ -79,3 +79,7 @@ profiles supplied by a private add-on owner.
 Validation and delivery: [Phase 2 acceptance](docs/phase2-acceptance.md).
 
 [Phase 3 acceptance](docs/phase3-acceptance.md) covers Fish optionality and the native isolation check.
+
+## Release and fresh-checkout builds
+
+Start with [clean prerequisites](docs/clean-prerequisites.md), then use the [release workflow](docs/release-workflow.md) to test a changed module or build the full public suite. The [version update guide](docs/module-versions.md) explains which exact commits and lock digests identify an issued profile.
