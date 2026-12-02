@@ -8,7 +8,7 @@
     "--wake-word",
     "hiesp"
   ],
-  "builder_sha256": "f56694f4648ec45df21e1d607ee134431fd3c3eb1b4c9673ef4c443d432522db",
+  "builder_sha256": "93af957448af984efc3b25affceb8d36112de45af1c7bcb12398f35a8a49c9dd",
   "catalog_sha256": "238df5d8b2356377ad4bbf70945be266edbf739aa1dea2906d36218c599e63d3",
   "component_lock_sha256": "819185a70b1f91907cca5fa7cb687c8149d938ce38753de8eb6665ff0a31b4e5",
   "distribution": "public",
