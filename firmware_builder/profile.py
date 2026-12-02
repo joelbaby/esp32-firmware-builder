@@ -43,6 +43,8 @@ FISH_RECIPE = "fish-s3-v1"
 FISH_ADDONS = ("animated-faces", "local-sounds", WILLOW_ADDON)
 TED_ACTIVATION = "ted-dual-wake"
 TED_PROFILE = "ted-s3-legacy-equivalent"
+TOOL_PROFILES = {"fish-s3-device-tools", "ted-s3-device-tools"}
+TOOL_INSTALLER = "recipes/composed-tools.sh"
 WILLOW_PROFILES = {f"{name}-willow": [*addons, WILLOW_ADDON]
                    for name, addons in PUBLIC_PROFILES.items()}
 WILLOW_CONTRACT = "integrations/xiaozhi/native-s3-builder.json"
@@ -145,6 +147,8 @@ def read_recipe_inputs(parent, inputs, files, recipe_inputs):
 
 
 def private_recipe(path, metadata, selected, native):
+    if selected.get("name") in TOOL_PROFILES:
+        raise ValueError("Device-tool profiles require the composed Fish recipe.")
     expected = dict(native, backend="fish", conversation_mode="simplex", activation="product")
     for key in ("name", "addons"):
         expected.pop(key)
@@ -252,7 +256,9 @@ def fish_sources(profile, native):
             or not distinct_names(addons, LABEL)
             or addons != [addon for addon in FISH_ADDONS if addon in addons]
             or activation not in ("stock-hiesp", TED_ACTIVATION)
-            or ted != (name == TED_PROFILE) or (ted and tuple(addons) != FISH_ADDONS)):
+            or ted != (name in (TED_PROFILE, "ted-s3-device-tools"))
+            or (ted and tuple(addons) != FISH_ADDONS)
+            or (name == "fish-s3-device-tools" and addons)):
         raise ValueError("Unsupported private Fish S3 board, mode, activation or add-on selection.")
 
     required = {"fish", "recipe"}
@@ -264,6 +270,9 @@ def fish_sources(profile, native):
 
 
 def fish_recipe(profile, private_sources, installer):
+    tool_installer = Path(installer["path"]).as_posix() == TOOL_INSTALLER
+    if (tool_installer and installer["path"] != TOOL_INSTALLER) or (profile["name"] in TOOL_PROFILES) != tool_installer:
+        raise ValueError("Device-tool profiles require their explicitly selected recipe.")
     sources, modules = resolve_addons(profile["addons"], private_sources.get("willow"))
     sources.update(private_sources)
     ted = profile["activation"] == TED_ACTIVATION

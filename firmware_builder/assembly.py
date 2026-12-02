@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 
 from .profile import (
-    COMMIT, FISH_RECIPE, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, PUBLIC_SOURCES, SHA256,
+    COMMIT, FISH_RECIPE, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, PUBLIC_SOURCES, SHA256, TOOL_PROFILES,
     TED_ACTIVATION, WILLOW_ADDON, WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES,
     check_recipe_contract, fingerprint, native_recipe, private_source, sha256,
     valid_name, validate_fish_identity, write_json,
@@ -55,9 +55,10 @@ ADDON_FILES = {
 FISH_FILES = (
     "components/livekit/CMakeLists.txt",
     "main/protocols/fish_protocol.cc",
-    "main/protocols/fish_speaker_volume.cc",
     "main/wake_session.h",
 )
+FISH_VOLUME_FILES = ("main/protocols/fish_speaker_volume.cc",)
+FISH_TOOL_FILES = ("main/protocols/fish_client_tools.cc", "main/protocols/fish_device_actions.cc")
 FISH_SOUNDS_FILES = ("main/protocols/fish_sounds.cc",)
 PRODUCT_WAKE_FILES = (
     "main/hey_ted.tflite",
@@ -301,6 +302,7 @@ def native_identity(identity):
     if identity["recipe"] != NATIVE_RECIPE and profile["backend"] != "xiaozhi":
         if (identity["recipe"] not in ("reference", "experimental")
                 or profile["backend"] != "fish" or profile["activation"] != "product"
+                or profile["name"] in TOOL_PROFILES
                 or identity["distribution"] != "private" or "modules" in identity):
             raise ValueError("Unrecognized firmware recipe or distribution in provenance.")
         return False
@@ -357,7 +359,10 @@ def validate_source(source, identity, native):
         for module, paths in ADDON_FILES.items():
             validate_file_selection(source, paths, module in modules)
         validate_file_selection(source, FISH_FILES, composed)
-        validate_file_selection(source, FISH_SOUNDS_FILES, composed and "local-sounds" in modules)
+        device_tools = composed and identity["profile"]["name"] in TOOL_PROFILES
+        validate_file_selection(source, FISH_TOOL_FILES, device_tools)
+        validate_file_selection(source, FISH_VOLUME_FILES, composed and not device_tools)
+        validate_file_selection(source, FISH_SOUNDS_FILES, composed and not device_tools and "local-sounds" in modules)
         ted = composed and identity["profile"]["activation"] == TED_ACTIVATION
         validate_file_selection(source, PRODUCT_WAKE_FILES, ted)
         code = (source / "main/application.cc").read_text(encoding="utf-8")

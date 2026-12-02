@@ -125,6 +125,31 @@ def assembly_fixture(root):
 
 
 class FishCompositionCLI(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("FIRMWARE_BUILDER_TEST_XIAOZHI"), "requires the pinned local base")
+    def test_tool_profile_validates_selected_action_sources_without_old_transcript_matchers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fish, recipe = root / "fish", root / "recipe"
+            adapter = ASSEMBLY_ADAPTER.replace('"main/protocols/fish_speaker_volume.cc",',
+                '"main/protocols/fish_client_tools.cc", "main/protocols/fish_device_actions.cc",')
+            revisions = {
+                "fish": source_fixture(fish, "tools/install_composed.py", "# Device tools fixture"),
+                "recipe": source_fixture(recipe, "recipes/composed-tools.sh", adapter),
+            }
+            path = write_profile(root / "profiles", [], name="fish-s3-device-tools",
+                                 revisions=revisions, adapter=adapter)
+            path.write_text(path.read_text().replace("recipes/composed.sh", "recipes/composed-tools.sh"))
+            (path.parent / "livekit.tar.gz").write_text("fixture archive\n")
+            self.assertEqual(cli("lock", path).returncode, 0)
+            output = root / "build"
+            result = cli("assemble", path, "--locked", "--output", output,
+                         "--source", f"xiaozhi={os.environ['FIRMWARE_BUILDER_TEST_XIAOZHI']}",
+                         "--source", f"recipe={recipe}", "--source", f"fish={fish}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(cli("verify", output).returncode, 0)
+            (output / "source/main/protocols/fish_speaker_volume.cc").write_text("// competing matcher")
+            self.assertNotEqual(cli("verify", output).returncode, 0)
+
     def test_stock_profiles_only_resolve_selected_addons_and_required_shared_playback(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -148,6 +173,35 @@ class FishCompositionCLI(unittest.TestCase):
                                          [addon for addon in ("local-sounds", "wish-willow") if addon in addons])
                     else:
                         self.assertNotIn("shared_playback", modules)
+
+    def test_tool_profiles_select_the_exact_recipe_activation_and_hardware(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, activation, addons in (("fish-s3-device-tools", "stock-hiesp", []),
+                                             ("ted-s3-device-tools", "ted-dual-wake", ADDONS)):
+                with self.subTest(name=name):
+                    path = write_profile(Path(directory) / name, addons, activation=activation, name=name)
+                    path.write_text(path.read_text().replace("recipes/composed.sh", "recipes/composed-tools.sh"))
+                    result = cli("plan", path)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    identity = json.loads(result.stdout)
+                    self.assertEqual(identity["installer_source"]["path"], "recipes/composed-tools.sh")
+                    self.assertEqual(identity["profile"]["addons"], addons)
+                    path.write_text(path.read_text().replace("recipes/composed-tools.sh", "recipes/composed.sh"))
+                    self.assertNotEqual(cli("plan", path).returncode, 0)
+
+    def test_tool_recipe_cannot_be_selected_under_a_legacy_name_or_partial_product(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, activation, addons, recipe in (
+                ("fish-s3", "stock-hiesp", [], "recipes/./composed-tools.sh"),
+                ("fish-s3", "stock-hiesp", [], "recipes//composed-tools.sh"),
+                ("fish-s3-device-tools", "stock-hiesp", [], "recipes/./composed-tools.sh"),
+                ("fish-s3-device-tools", "stock-hiesp", ["local-sounds"], "recipes/composed-tools.sh"),
+                ("ted-s3-device-tools", "ted-dual-wake", [], "recipes/composed-tools.sh"),
+            ):
+                with self.subTest(name=name, recipe=recipe):
+                    path = write_profile(Path(directory), addons, activation=activation, name=name)
+                    path.write_text(path.read_text().replace("recipes/composed.sh", recipe))
+                    self.assertNotEqual(cli("plan", path).returncode, 0)
 
     def test_ted_profile_resolves_product_wake_and_all_addons(self):
         with tempfile.TemporaryDirectory() as directory:

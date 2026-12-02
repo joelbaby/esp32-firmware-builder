@@ -35,6 +35,11 @@ def verify_image(assembly: Path, profile_path: Path, proof_path: Path):
         "tone_noise::Generator::Render(": "local-sounds" in addons,
         "AudioService::PollLocalAudio()": bool(addons & {"local-sounds", "wish-willow"}),
     }
+    tool_profile = profile["name"] in {"fish-s3-device-tools", "ted-s3-device-tools"}
+    if tool_profile:
+        expected_symbols["FishExecuteDeviceAction("] = True
+    elif "FishExecuteDeviceAction(" in symbols:
+        raise ValueError(f"{profile['name']} unexpectedly linked the Fish device-tool adapter")
     for symbol, expected in expected_symbols.items():
         if (symbol in symbols) != expected:
             raise ValueError(f"{profile['name']} linked feature differs for {symbol}")
