@@ -9,6 +9,8 @@ import sys
 import tempfile
 import tomllib
 
+from .native_build import effective_setting_matches
+
 from .profile import (
     COMMIT, FISH_RECIPE, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, PUBLIC_SOURCES, SHA256, TOOL_PROFILES,
     TED_ACTIVATION, WILLOW_ADDON, WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES,
@@ -248,9 +250,12 @@ def require_sdk(sdk):
 
 def validate_build(source, identity):
     config = set((source / "sdkconfig").read_text(encoding="utf-8").splitlines())
-    required = set(BOARD_CONFIG)
+    required = set(identity.get("board", {}).get("required_config", BOARD_CONFIG))
+    required.update(identity.get("configuration", {}).get("sdkconfig", []))
     if identity["profile"]["backend"] == "xiaozhi":
-        required.update({"CONFIG_USE_AFE_WAKE_WORD=y", "CONFIG_SR_WN_WN9_HIESP=y"})
+        required.update({"CONFIG_USE_ESP_WAKE_WORD=y", "CONFIG_SR_WN_WN9S_HIESP=y"}
+                        if identity["sdk"]["target"] == "esp32c3" else
+                        {"CONFIG_USE_AFE_WAKE_WORD=y", "CONFIG_SR_WN_WN9_HIESP=y"})
         if config & FISH_SDK_INCREASES:
             raise ValueError("Native build contains Fish SDK buffer or stack settings.")
     elif identity["recipe"] == FISH_RECIPE:
@@ -270,7 +275,8 @@ def validate_build(source, identity):
         for key in ("CONFIG_USE_DEVICE_AEC", "CONFIG_USE_SERVER_AEC", "CONFIG_SEND_WAKE_WORD_DATA",
                     "CONFIG_WAKE_WORD_DETECTION_IN_LISTENING"):
             validate_feature_setting(config, key, "n")
-    missing = sorted(required - config)
+    missing = sorted(setting for setting in required
+                     if not effective_setting_matches(config, setting))
     if missing:
         raise ValueError(f"The build is missing required settings {', '.join(missing)}.")
 
@@ -280,8 +286,9 @@ def validate_build(source, identity):
             validate_feature_setting(config, key, expected)
 
     # The stock 16 MiB layout has 0x3f0000-byte OTA slots and 0x800000 bytes for assets.
-    for relative, limit in (("build/xiaozhi.bin", 0x3F0000),
-                            ("build/generated_assets.bin", 0x800000)):
+    partition = identity.get("board", {}).get("partition", {"app_bytes": 0x3F0000, "assets_bytes": 0x800000})
+    for relative, limit in (("build/xiaozhi.bin", partition["app_bytes"]),
+                            ("build/generated_assets.bin", partition["assets_bytes"])):
         size = (source / relative).stat().st_size
         if not 0 < size <= limit:
             raise ValueError(f"{relative} has {size} bytes and cannot fit its partition.")
@@ -299,6 +306,9 @@ def validate_feature_setting(config, key, expected):
 def native_identity(identity):
     """Validate the native catalog embedded in a receipt, including the Phase 1 Base shape."""
     profile = identity["profile"]
+    if "board" in identity:
+        from .boards import validate_identity
+        return validate_identity(identity, tomllib.loads(NATIVE_PROFILE.read_text()))
     if identity["recipe"] != NATIVE_RECIPE and profile["backend"] != "xiaozhi":
         if (identity["recipe"] not in ("reference", "experimental")
                 or profile["backend"] != "fish" or profile["activation"] != "product"
@@ -329,8 +339,6 @@ def native_identity(identity):
     sources = identity["sources"]
     willow_source = private_source("willow", sources["willow"]) if willow else None
     development = identity.get("development_inputs")
-    if development is not None and not willow:
-        raise ValueError("Development public pins require a private native consumer.")
     expected = native_recipe(addons, willow_source, development)
     if development is not None:
         expected["development_inputs"] = development
@@ -356,8 +364,38 @@ def validate_source(source, identity, native):
     component_lock = source / "dependencies.lock"
     if sha256(component_lock) != identity["component_lock_sha256"]:
         raise ValueError("The assembled component lock differs from the pinned component lock.")
-    if sha256(source / PARTITION) != identity["partition_sha256"]:
-        raise ValueError("The assembly modified the stock partition table.")
+    partition = identity.get("board", {}).get("partition", {}).get("path", PARTITION)
+    if sha256(source / partition) != identity["partition_sha256"]:
+        raise ValueError("The assembly modified the declared partition table.")
+    if "board" in identity:
+        from .boards import pins_for
+        board = identity["board"]
+        receipt = json.loads((source / ".board-support-board.json").read_text())
+        if receipt["pins"] != pins_for(board, identity["profile"].get("pin_overrides", {})):
+            raise ValueError("Installed board pins differ from selected hardware")
+        accepted = receipt["after"] | receipt["copied"]
+        if "animated-faces" in identity["modules"]:
+            records = json.loads((source.parent / "inputs/faces/examples/xiaozhi/v2.6.0/canonical/patch-files.json").read_text())
+            face_receipt = json.loads((source / ".animated-faces-canonical.json").read_text())
+            if face_receipt["after"] != {n:r["after"] for n,r in records.items()}:
+                raise ValueError("Faces receipt differs from acquired adapter")
+            for name, record in records.items():
+                if accepted.get(name) != record["before"]:
+                    raise ValueError("Unreviewed board/Faces overlap")
+                accepted[name] = record["after"]
+        if "update-policy" in identity["configuration"]["integrations"]:
+            policy = json.loads((source / ".board-support-update-policy.json").read_text())
+            if policy["part"] != "update-policy":
+                raise ValueError("Invalid update policy receipt")
+            for name, after in policy["after"].items():
+                allowed = json.loads((source.parent / "inputs/board_support/integrations/xiaozhi/v2.6.0/patch-files.json").read_text())["update-policy"][name]
+                before = hashlib.sha256(policy["originals"][name].encode()).hexdigest()
+                if allowed.get(before) != after or (name in accepted and accepted[name] != before):
+                    raise ValueError("Unreviewed update policy overlap")
+                accepted[name] = after
+        for name, expected in accepted.items():
+            if sha256(source / name) != expected:
+                raise ValueError("Installed board differs from its receipt: " + name)
     composed = identity["recipe"] == FISH_RECIPE
     if native or composed:
         modules = identity.get("modules", {})
@@ -454,6 +492,12 @@ def validate_native_inputs(output, identity):
         raise ValueError("Acquired native inputs do not match the selected sources.")
     for name in sorted(actual):
         validate_checkout(inputs / name, identity["sources"][name]["revision"])
+    if "board" in identity:
+        hardware = identity["hardware"]
+        descriptor = inputs / "board_support" / hardware["descriptor_path"]
+        if (descriptor.resolve() != descriptor or sha256(descriptor) != hardware["descriptor_sha256"]
+                or json.loads(descriptor.read_text()) != identity["board"]):
+            raise ValueError("Acquired board descriptor does not match selected hardware")
     if not willow:
         return
     checkout = inputs / "willow"
@@ -553,6 +597,12 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
     revision = git("-C", source, "rev-parse", "HEAD", capture=True, public=True).strip()
     if revision != identity["sources"]["xiaozhi"]["revision"]:
         raise ValueError("Assembly did not retain the pinned Xiaozhi base.")
+    if "board" in identity:
+        settings = identity["configuration"]["sdkconfig"]
+        defaults = source / ("sdkconfig.defaults." + identity["sdk"]["target"])
+        previous = defaults.read_text() if defaults.exists() else ""
+        defaults.write_text(previous + "\n" + "\n".join(settings) + "\n")
+        shutil.copyfile(components, source / "dependencies.lock")
     if not composed and (not native or ("animated-faces" not in identity["modules"]
                                        and not (source / "dependencies.lock").exists())):
         shutil.copyfile(components, source / "dependencies.lock")
@@ -567,7 +617,11 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
         if composed:
             env["PYTHONDONTWRITEBYTECODE"] = "1"
         if native:
-            command = [sys.executable, "scripts/build.py", *identity["build_options"]]
+            command = [sys.executable, Path(__file__).with_name("native_build.py"),
+                       identity["component_lock_sha256"],
+                       json.dumps(sorted(set(identity.get("board", {}).get("required_config", BOARD_CONFIG))
+                                         | set(identity.get("configuration", {}).get("sdkconfig", [])))),
+                       *identity["build_options"]]
         else:
             command = ["bash", recipe / "installer", "build", source, output]
         subprocess.run(command, cwd=source, env=env, check=True)

@@ -502,9 +502,19 @@ def resolve(path):
         native = tomllib.load(stream)
     development = profile.pop("development", None)
     private = profile.pop("private", None)
-    if development is not None and (not isinstance(private, dict) or private.get("kind") not in {NATIVE_RECIPE, FISH_RECIPE}):
+    hardware = profile.pop("hardware", None)
+    configuration = profile.pop("configuration", None)
+    if hardware is None and development is not None and private is not None and (not isinstance(private, dict) or private.get("kind") not in {NATIVE_RECIPE, FISH_RECIPE}):
         raise ValueError("Development public pins require a composed private native/Fish profile.")
-    if private is None:
+    if hardware is not None:
+        if private is not None:
+            raise ValueError("Owned board selection is supported only by public native profiles")
+        from .boards import resolve_board
+        recipe, components, files = resolve_board(path, profile, hardware, configuration, development, native)
+        distribution = "public"
+    elif configuration is not None:
+        raise ValueError("Explicit configuration requires a declared hardware input")
+    elif private is None:
         name = profile.get("name")
         addons = PUBLIC_PROFILES.get(name) if isinstance(name, str) else None
         if (addons is None or profile != dict(native, name=name, addons=addons)
@@ -513,7 +523,7 @@ def resolve(path):
         distribution = "public"
         components = native_components(addons)
         files = {}
-        recipe = native_recipe(addons)
+        recipe = native_recipe(addons, development=development)
     else:
         distribution = "private"
         kind = private.get("kind") if isinstance(private, dict) else None
@@ -530,9 +540,9 @@ def resolve(path):
         recipe["development_inputs"] = development
     catalog = {
         **recipe,
-        "sdk": SDK,
+        "sdk": dict(SDK, target=recipe["board"]["target"], compiler=recipe["board"]["compiler"]) if hardware is not None else SDK,
         "component_lock_sha256": sha256(components),
-        "partition_sha256": PARTITION_SHA,
+        "partition_sha256": recipe["board"]["partition"]["sha256"] if hardware is not None else PARTITION_SHA,
     }
     return {
         "schema_version": 1,

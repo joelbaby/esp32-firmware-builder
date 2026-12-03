@@ -45,7 +45,7 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def component_locks(paths):
+def component_locks(paths, target="esp32s3"):
     from idf_component_tools.lock.manager import LockManager
 
     locks = {}
@@ -55,8 +55,8 @@ def component_locks(paths):
         if path.name in locks:
             raise ValueError(f"Component lock basenames must be unique: {path.name}")
         solution = LockManager(path).load()
-        if solution.target != "esp32s3" or not solution.dependencies:
-            raise ValueError(f"Expected a resolved ESP32-S3 component lock: {path.name}")
+        if solution.target != target or not solution.dependencies:
+            raise ValueError(f"Expected a resolved {target} component lock: {path.name}")
         resolved = {}
         for component in solution.dependencies:
             if component.source.type == "idf":
@@ -230,11 +230,11 @@ def prepare_component(component, row, cache, seed, replay, downloads, transfers)
     }
 
 
-def prepare(paths, output, transfers):
+def prepare(paths, output, transfers, target="esp32s3"):
     require_manager()
     if output.exists() or output.is_symlink():
         raise ValueError("Preparation output must be a new directory")
-    locks = component_locks(paths)
+    locks = component_locks(paths, target=target)
     components = defaultdict(dict)
     for _, resolved in locks.values():
         for name, component in resolved.items():
@@ -291,6 +291,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="new directory for verified build inputs")
     parser.add_argument("locks", type=Path, nargs="+", help="exact .components.lock files")
+    parser.add_argument("--target", choices=("esp32c3", "esp32s3"), default="esp32s3")
     args = parser.parse_args(argv)
     try:
         from idf_component_tools.errors import FatalError, LockError
@@ -299,7 +300,7 @@ def main(argv=None):
         return 1
     transfers = []
     try:
-        packages, total = prepare(args.locks, args.output, transfers)
+        packages, total = prepare(args.locks, args.output, transfers, target=args.target)
     except (FatalError, LockError, OSError, ValueError) as exc:
         print(f"Component preparation failed: {exc}", file=sys.stderr)
         if transfers:

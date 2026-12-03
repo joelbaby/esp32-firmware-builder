@@ -64,7 +64,7 @@ def main():
             seeds = None
             if args.command == "build":
                 require_sdk(identity["sdk"])
-                seeds = offline_seeds(components, args.managed_components)
+                seeds = offline_seeds(components, args.managed_components, identity["sdk"]["target"])
             assemble(identity, components, files, output, locations, seeds, override)
             print(args.output)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

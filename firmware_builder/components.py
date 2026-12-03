@@ -57,7 +57,7 @@ def _validate_managed_seed(seed, component, expected_manifest_hash):
     validate_checksums_eq_hashdir(seed, manifest)
 
 
-def offline_seeds(component_lock, managed):
+def offline_seeds(component_lock, managed, target="esp32s3"):
     # Use the activated SDK's package manager to interpret its lock and verify
     # cache identity. Planning and source-only assembly do not import it.
     try:
@@ -72,8 +72,8 @@ def offline_seeds(component_lock, managed):
         solution = LockManager(component_lock).load()
     except LockError as exc:
         raise ValueError(f"Invalid ESP-IDF component lock {component_lock}.") from exc
-    if solution.target != "esp32s3" or not solution.dependencies:
-        raise ValueError("The component lock must contain a resolved ESP32-S3 dependency set.")
+    if solution.target != target or not solution.dependencies:
+        raise ValueError("The component lock must contain a resolved dependency set for the selected target.")
 
     seeds = {}
     missing = []
