@@ -85,3 +85,5 @@ Validation and delivery: [Phase 2 acceptance](docs/phase2-acceptance.md).
 Start with [clean prerequisites](docs/clean-prerequisites.md), then use the [release workflow](docs/release-workflow.md) to test a changed module or build the full public suite. The [version update guide](docs/module-versions.md) explains which exact commits and lock digests identify an issued profile.
 
 See the [Phase 4 software release results](docs/phase4-acceptance.md) for validated coverage and publication status.
+
+For reviewed private development consumers, see [explicit development dependency inputs](docs/development-inputs.md). Ordinary catalog selections and issued locks remain unchanged.

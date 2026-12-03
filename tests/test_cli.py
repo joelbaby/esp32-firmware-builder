@@ -236,8 +236,11 @@ class ProfileCLI(unittest.TestCase):
     def test_native_assembly_rejects_an_unselected_source(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
+            profile = Path(directory) / "native-s3.toml"
+            profile.write_bytes(NATIVE.read_bytes())
+            self.assertEqual(cli("lock", profile).returncode, 0)
             result = cli(
-                "assemble", NATIVE, "--locked", "--output", output,
+                "assemble", profile, "--locked", "--output", output,
                 "--source", "other=/unavailable",
             )
             self.assertIn("Source other is not selected", result.stderr)
@@ -251,7 +254,10 @@ class ProfileCLI(unittest.TestCase):
             (directory / "recipe.sh").write_text(REFERENCE_RECIPE)
             (directory / "components.lock").write_text("fixture\n")
             self.assertEqual(cli("lock", reference).returncode, 0)
-            for profile in (NATIVE, reference):
+            native = directory / "native-s3.toml"
+            native.write_bytes(NATIVE.read_bytes())
+            self.assertEqual(cli("lock", native).returncode, 0)
+            for profile in (native, reference):
                 with self.subTest(profile=profile.name):
                     output = directory / "output"
                     result = cli("assemble", profile, "--locked", "--output", output,

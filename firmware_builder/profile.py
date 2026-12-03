@@ -217,7 +217,49 @@ def private_recipe(path, metadata, selected, native):
     }, components, files
 
 
-def resolve_addons(addons, willow):
+def development_sources(development, selected):
+    """Allow exact pins only for selected public owners in an explicit development input."""
+    if development is None:
+        return {}
+    if (not isinstance(development, dict) or development.keys() != {"public_sources"}
+            or not isinstance(development["public_sources"], dict)
+            or not development["public_sources"]):
+        raise ValueError("Development inputs require explicit public_sources only.")
+    pins = development["public_sources"]
+    for name, pin in pins.items():
+        if name not in PUBLIC_SOURCES or name not in selected:
+            raise ValueError("Development source must be a selected public dependency.")
+        private_source(name, pin)
+        if pin["url"] != PUBLIC_SOURCES[name]["url"]:
+            raise ValueError("Development source must retain its catalog owner URL.")
+    return pins
+
+
+def current_native_declaration(contract):
+    """Validate recognized draft annotations; they cannot redefine source selection."""
+    pins = contract.get("public_revisions")
+    if not isinstance(pins, dict):
+        raise ValueError("Native public revisions must be an explicit mapping.")
+    note = contract.get("development_delivery")
+    if (not isinstance(note, dict)
+            or note.keys() != {"status", "public_dependency", "firmware_qualification", "other_profiles"}
+            or not all(isinstance(note[k], str) and note[k] for k in ("status", "other_profiles"))
+            or not isinstance(note["firmware_qualification"], list)
+            or not note["firmware_qualification"]
+            or any(not isinstance(n, str) or n not in WILLOW_PROFILES for n in note["firmware_qualification"])):
+        raise ValueError("Unrecognized native development declaration.")
+    dep = note["public_dependency"]
+    keys = {"repository", "maintenance_revision", "shared_playback_revision", "status",
+            "installed_shared_playback_equivalence", "full_sounds_distribution"}
+    if (not isinstance(dep, dict) or dep.keys() != keys
+            or not all(isinstance(v, str) and v for v in dep.values())
+            or dep["repository"] + ".git" != PUBLIC_SOURCES["sounds"]["url"]
+            or dep["maintenance_revision"] != contract["public_revisions"].get("sounds")
+            or dep["shared_playback_revision"] != contract["public_revisions"].get("shared_playback")):
+        raise ValueError("Native development provenance conflicts with public revisions.")
+
+
+def resolve_addons(addons, willow, development=None):
     catalog = dict(PUBLIC_MODULES)
     sources_by_name = dict(PUBLIC_SOURCES)
     if willow is not None:
@@ -239,6 +281,7 @@ def resolve_addons(addons, willow):
     for module in modules.values():
         source = module["source"]
         sources[source] = sources_by_name[source]
+    sources.update(development_sources(development, sources))
     return sources, modules
 
 
@@ -269,11 +312,11 @@ def fish_sources(profile, native):
     return required
 
 
-def fish_recipe(profile, private_sources, installer):
+def fish_recipe(profile, private_sources, installer, development=None):
     tool_installer = Path(installer["path"]).as_posix() == TOOL_INSTALLER
     if (tool_installer and installer["path"] != TOOL_INSTALLER) or (profile["name"] in TOOL_PROFILES) != tool_installer:
         raise ValueError("Device-tool profiles require their explicitly selected recipe.")
-    sources, modules = resolve_addons(profile["addons"], private_sources.get("willow"))
+    sources, modules = resolve_addons(profile["addons"], private_sources.get("willow"), development)
     sources.update(private_sources)
     ted = profile["activation"] == TED_ACTIVATION
     return {
@@ -286,7 +329,7 @@ def fish_recipe(profile, private_sources, installer):
     }
 
 
-def private_fish_recipe(path, metadata, profile, native):
+def private_fish_recipe(path, metadata, profile, native, development=None):
     required = fish_sources(profile, native)
     if metadata.keys() != {"kind", "sources", "installer", "contract", "component_lock", "inputs"}:
         raise ValueError("Declare composed Fish source pins, installer, component lock and LiveKit input.")
@@ -312,7 +355,7 @@ def private_fish_recipe(path, metadata, profile, native):
     recipe_inputs = {"installer": installer["sha256"]}
     read_recipe_inputs(parent, inputs, files, recipe_inputs)
     components = local_file(parent, metadata["component_lock"])
-    return dict(fish_recipe(profile, pins, installer), recipe_inputs=recipe_inputs), components, files
+    return dict(fish_recipe(profile, pins, installer, development), recipe_inputs=recipe_inputs), components, files
 
 
 def validate_fish_identity(identity, native):
@@ -323,8 +366,11 @@ def validate_fish_identity(identity, native):
     if installer["source"] != "recipe":
         raise ValueError("Invalid composed Fish installer source in provenance.")
 
-    expected = fish_recipe(identity["profile"], pins, installer)
-    for source in sources.keys() & PUBLIC_SOURCES.keys():
+    development = identity.get("development_inputs")
+    expected = fish_recipe(identity["profile"], pins, installer, development)
+    if development is not None:
+        expected["development_inputs"] = development
+    for source in (sources.keys() & PUBLIC_SOURCES.keys()) if development is None else ():
         pin = private_source(source, sources[source])
         # A receipt retains the public module revisions it built with.
         if source in expected["sources"]:
@@ -347,8 +393,8 @@ def validate_fish_identity(identity, native):
         raise ValueError("Invalid composed Fish catalog, distribution or selection in provenance.")
 
 
-def native_recipe(addons, willow=None):
-    sources, modules = resolve_addons(addons, willow)
+def native_recipe(addons, willow=None, development=None):
+    sources, modules = resolve_addons(addons, willow, development)
     installers = []
     if "animated-faces" in modules:
         installers.append({"source": "faces", "path": "tools/apply_xiaozhi.py", "options": []})
@@ -374,7 +420,7 @@ def native_components(addons):
     return NATIVE_PROFILE.with_name(f"{name}.components.lock")
 
 
-def private_native_recipe(path, metadata, profile, native):
+def private_native_recipe(path, metadata, profile, native, development=None):
     expected = {key: value for key, value in native.items() if key not in {"name", "addons"}}
     details = {key: value for key, value in profile.items() if key not in {"name", "addons"}}
     name = profile.get("name")
@@ -404,17 +450,26 @@ def private_native_recipe(path, metadata, profile, native):
         "conversation_mode": profile["conversation_mode"],
         "requires": ["shared_playback"],
     }
+    current = development is not None and isinstance(contract, dict) and "development_delivery" in contract
+    if current:
+        current_native_declaration(contract)
     if (not isinstance(contract, dict)
-            or contract.keys() != supported.keys() | {"profiles", "public_revisions", "sdkconfig"}
+            or contract.keys() != supported.keys() | {"profiles", "public_revisions", "sdkconfig"} | ({"development_delivery"} if current else set())
             or type(contract["schema_version"]) is not int
             or any(contract[key] != value for key, value in supported.items())
             or contract["profiles"] != WILLOW_PROFILES or WILLOW_PROFILES.get(name) != addons):
         raise ValueError("Selected profile does not match the private native integration contract.")
-    recipe = native_recipe(addons, willow)
+    recipe = native_recipe(addons, willow, development)
     pins = contract["public_revisions"]
-    if (not isinstance(pins, dict) or pins.keys() != PUBLIC_SOURCES.keys()
+    pin_keys = PUBLIC_SOURCES.keys() | ({"shared_playback"} if current else set())
+    if not isinstance(pins, dict) or pins.keys() != pin_keys:
+        raise ValueError("Private native contract has unrecognized public source revisions.")
+    selected_pins = dict(pins)
+    if current and "local-sounds" not in addons:
+        selected_pins["sounds"] = pins.get("shared_playback")
+    if (not isinstance(pins, dict) or pins.keys() != pin_keys
             or not all(valid_name(value, COMMIT) for value in pins.values())
-            or any(pins[source] != pin["revision"] for source, pin in recipe["sources"].items()
+            or any(selected_pins[source] != pin["revision"] for source, pin in recipe["sources"].items()
                    if source in PUBLIC_SOURCES)):
         raise ValueError("Private native contract is incompatible with selected public source revisions.")
     config = contract["sdkconfig"]
@@ -436,7 +491,10 @@ def resolve(path):
         profile = tomllib.load(stream)
     with NATIVE_PROFILE.open("rb") as stream:
         native = tomllib.load(stream)
+    development = profile.pop("development", None)
     private = profile.pop("private", None)
+    if development is not None and (not isinstance(private, dict) or private.get("kind") not in {NATIVE_RECIPE, FISH_RECIPE}):
+        raise ValueError("Development public pins require a composed private native/Fish profile.")
     if private is None:
         name = profile.get("name")
         addons = PUBLIC_PROFILES.get(name) if isinstance(name, str) else None
@@ -456,8 +514,11 @@ def resolve(path):
             resolver = private_fish_recipe
         else:
             resolver = private_recipe
-        recipe, components, files = resolver(path, private, profile, native)
+        recipe, components, files = (resolver(path, private, profile, native, development)
+                                     if development is not None else resolver(path, private, profile, native))
 
+    if development is not None:
+        recipe["development_inputs"] = development
     catalog = {
         **recipe,
         "sdk": SDK,

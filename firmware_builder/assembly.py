@@ -328,7 +328,12 @@ def native_identity(identity):
 
     sources = identity["sources"]
     willow_source = private_source("willow", sources["willow"]) if willow else None
-    expected = native_recipe(addons, willow_source)
+    development = identity.get("development_inputs")
+    if development is not None and not willow:
+        raise ValueError("Development public pins require a private native consumer.")
+    expected = native_recipe(addons, willow_source, development)
+    if development is not None:
+        expected["development_inputs"] = development
     expected_fields = expected.keys() | {"sdk", "component_lock_sha256", "partition_sha256"}
     if willow:
         expected_fields.add("private_native")
@@ -337,7 +342,7 @@ def native_identity(identity):
     # Old receipts retain their own module revisions even when a catalog pin advances.
     expected["sources"] = {
         source: dict(pin, revision=sources[source]["revision"])
-        if source != "xiaozhi" else pin
+        if source != "xiaozhi" and development is None else pin
         for source, pin in expected["sources"].items()
     }
     if (any(expected[key] != catalog[key] for key in expected)
@@ -588,7 +593,7 @@ def assemble(identity, components, files, output, locations, component_seeds, ov
         "schema_version": 1,
         "phase": "build" if compile_firmware else "assembly",
         "identity": identity,
-        "development_only": bool(overrides),
+        "development_only": bool(overrides) or "development_inputs" in identity,
         "overrides": overrides,
         "source_sha256": digest,
         "artifact_sha256": artifacts,
@@ -604,8 +609,10 @@ def verify(output):
         if not source.is_dir() or tree_digest(source, excluded) != receipt["source_sha256"]:
             raise ValueError("Assembled source digest does not match provenance.")
         identity = receipt["identity"]
+        if "development_inputs" in identity and identity.get("recipe") not in {NATIVE_RECIPE, FISH_RECIPE}:
+            raise ValueError("Development public pins cannot alter a reference/experimental recipe.")
         overrides = receipt.get("overrides", {})
-        if receipt.get("development_only", False) is not bool(overrides):
+        if receipt.get("development_only", False) is not (bool(overrides) or "development_inputs" in identity):
             raise ValueError("Invalid development marker in provenance.")
         if overrides:
             if identity["recipe"] not in FISH_OVERRIDE_INSTALLER or set(overrides) != {"fish"}:

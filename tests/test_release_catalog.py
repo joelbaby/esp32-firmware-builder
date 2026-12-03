@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseCatalogCLI(unittest.TestCase):
+    def setUp(self):
+        from current_builder_fixture import stage_current_builder
+        from unittest.mock import patch
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = stage_current_builder(ROOT, Path(directory.name) / 'current-builder')
+        replacement = patch(__name__ + '.ROOT', root)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
     def run_catalog(self, root, *args):
         return subprocess.run([sys.executable, '-B', root / 'tools/release_catalog.py', *args],
                               cwd=root, text=True, capture_output=True)
