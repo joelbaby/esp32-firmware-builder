@@ -234,7 +234,7 @@ def development_sources(development, selected):
     return pins
 
 
-def current_native_declaration(contract):
+def current_native_declaration(contract, profiles=None):
     """Validate recognized draft annotations; they cannot redefine source selection."""
     pins = contract.get("public_revisions")
     if not isinstance(pins, dict):
@@ -245,7 +245,7 @@ def current_native_declaration(contract):
             or not all(isinstance(note[k], str) and note[k] for k in ("status", "other_profiles"))
             or not isinstance(note["firmware_qualification"], list)
             or not note["firmware_qualification"]
-            or any(not isinstance(n, str) or n not in WILLOW_PROFILES for n in note["firmware_qualification"])):
+            or any(not isinstance(n, str) or n not in (profiles or WILLOW_PROFILES) for n in note["firmware_qualification"])):
         raise ValueError("Unrecognized native development declaration.")
     dep = note["public_dependency"]
     keys = {"repository", "maintenance_revision", "shared_playback_revision", "status",
@@ -429,9 +429,12 @@ def native_components(addons):
     return NATIVE_PROFILE.with_name(f"{name}.components.lock")
 
 
-def private_native_recipe(path, metadata, profile, native, development=None):
+def private_native_recipe(path, metadata, profile, native, development=None, board=None):
     expected = {key: value for key, value in native.items() if key not in {"name", "addons"}}
-    details = {key: value for key, value in profile.items() if key not in {"name", "addons"}}
+    selection_fields = {"name", "addons"} | ({"pin_overrides"} if board is not None else set())
+    details = {key: value for key, value in profile.items() if key not in selection_fields}
+    if board is not None:
+        expected["board"] = board["id"]
     name = profile.get("name")
     addons = profile.get("addons")
     if (details != expected or type(details["schema_version"]) is not int
@@ -454,19 +457,24 @@ def private_native_recipe(path, metadata, profile, native, development=None):
         "schema_version": 1,
         "base_revision": BASE["revision"],
         "board": profile["board"],
-        "target": SDK["target"],
+        "target": board["target"] if board else SDK["target"],
         "backend": profile["backend"],
         "conversation_mode": profile["conversation_mode"],
         "requires": ["shared_playback"],
     }
+    profiles = contract.get("profiles") if board and isinstance(contract, dict) else WILLOW_PROFILES
+    if (not isinstance(profiles, dict) or len(profiles) != 4
+            or any(not valid_name(n, LABEL) for n in profiles)
+            or sorted(profiles.values()) != sorted(WILLOW_PROFILES.values())):
+        raise ValueError("Native owner must declare all four Willow selections")
     current = development is not None and isinstance(contract, dict) and "development_delivery" in contract
     if current:
-        current_native_declaration(contract)
+        current_native_declaration(contract, profiles)
     if (not isinstance(contract, dict)
             or contract.keys() != supported.keys() | {"profiles", "public_revisions", "sdkconfig"} | ({"development_delivery"} if current else set())
             or type(contract["schema_version"]) is not int
             or any(contract[key] != value for key, value in supported.items())
-            or contract["profiles"] != WILLOW_PROFILES or WILLOW_PROFILES.get(name) != addons):
+            or contract["profiles"] != profiles or profiles.get(name) != addons):
         raise ValueError("Selected profile does not match the private native integration contract.")
     recipe = native_recipe(addons, willow, development)
     pins = contract["public_revisions"]
@@ -492,6 +500,8 @@ def private_native_recipe(path, metadata, profile, native, development=None):
         "installer_sha256": metadata["installer_sha256"],
         "sdkconfig": config,
     }
+    if board is not None:
+        recipe["private_native"]["contract_path"] = f'integrations/xiaozhi/native-{board["target"]}-builder.json'
     return recipe, native_components(addons), {}
 
 
@@ -507,11 +517,9 @@ def resolve(path):
     if hardware is None and development is not None and private is not None and (not isinstance(private, dict) or private.get("kind") not in {NATIVE_RECIPE, FISH_RECIPE}):
         raise ValueError("Development public pins require a composed private native/Fish profile.")
     if hardware is not None:
-        if private is not None:
-            raise ValueError("Owned board selection is supported only by public native profiles")
         from .boards import resolve_board
-        recipe, components, files = resolve_board(path, profile, hardware, configuration, development, native)
-        distribution = "public"
+        recipe, components, files = resolve_board(path, profile, hardware, configuration, development, native, private)
+        distribution = "private" if private is not None else "public"
     elif configuration is not None:
         raise ValueError("Explicit configuration requires a declared hardware input")
     elif private is None:

@@ -65,6 +65,17 @@ revision = "{revision}"
 """)
         return profile
 
+    def test_undeclared_native_board_rejects_pin_overrides_before_locking(self):
+        profile = self.profile("native-s3-willow", ["wish-willow"])
+        profile.write_text(profile.read_text().replace(
+            "[private]", "[pin_overrides]\nDISPLAY_SDA_PIN = 4\n[private]", 1))
+        for command in ("plan", "lock"):
+            with self.subTest(command=command):
+                result = cli(command, profile, env=self.env)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Unsupported private native", result.stderr)
+        self.assertFalse(profile.with_suffix(".lock.json").exists())
+
     def test_private_native_profiles_resolve_offline(self):
         for name, addons in VARIANTS:
             with self.subTest(profile=name):
