@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "id": "pocket-c3",
+  "base_revision": "4de00aed740595a8713b01f8332b9b2cf30685bc",
+  "target": "esp32c3",
+  "compiler": "riscv32-esp-elf-gcc",
+  "flash_bytes": 4194304,
+  "psram_bytes": 0,
+  "partition": {
+    "path": "partitions/v2/4m.csv",
+    "sha256": "10a08b88afb15c74c2aa0d7796365343c712960c9969dc42b9d480eed24b5adc",
+    "app_bytes": 3080192,
+    "assets_bytes": 1048576
+  },
+  "build_options": [
+    "pocket-c3",
+    "--name",
+    "pocket-c3-4mb",
+    "--language",
+    "en-US",
+    "--wake-word",
+    "hiesp"
+  ],
+  "capabilities": [
+    "duplex-i2s",
+    "ssd1306-128x64",
+    "boot-recovery",
+    "native"
+  ],
+  "pins": {
+    "AUDIO_I2S_GPIO_BCLK": 2,
+    "AUDIO_I2S_GPIO_WS": 1,
+    "AUDIO_I2S_GPIO_DOUT": 3,
+    "AUDIO_I2S_GPIO_DIN": 8,
+    "DISPLAY_SDA_PIN": 20,
+    "DISPLAY_SCL_PIN": 10,
+    "BOOT_BUTTON_GPIO": 9
+  },
+  "override_gpio_values": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    10,
+    20,
+    21
+  ],
+  "fixed_pins": [
+    "BOOT_BUTTON_GPIO"
+  ],
+  "required_config": [
+    "CONFIG_IDF_TARGET=\"esp32c3\"",
+    "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
+    "CONFIG_PARTITION_TABLE_OFFSET=0x8000",
+    "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\"",
+    "CONFIG_BOARD_TYPE_POCKET_C3=y",
+    "CONFIG_LANGUAGE_EN_US=y"
+  ]
+}
