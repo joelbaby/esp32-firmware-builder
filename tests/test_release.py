@@ -17,6 +17,16 @@ def release(*args):
 
 
 class ReleaseCLI(unittest.TestCase):
+    def setUp(self):
+        from current_builder_fixture import stage_current_builder
+        from unittest.mock import patch
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = stage_current_builder(ROOT, Path(directory.name) / 'current-builder')
+        replacement = patch(__name__ + '.ROOT', root)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
     def test_public_change_selects_only_users_of_the_locked_source(self):
         result = release("plan", "--changed-source", "sounds")
         self.assertEqual(result.returncode, 0, result.stderr)
