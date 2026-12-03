@@ -383,6 +383,25 @@ def validate_source(source, identity, native):
                 if accepted.get(name) != record["before"]:
                     raise ValueError("Unreviewed board/Faces overlap")
                 accepted[name] = record["after"]
+        transitions = []
+        if "shared_playback" in identity['modules']:
+            manifest = json.loads((source.parent/'inputs/sounds/integrations/xiaozhi/v2.6.0/patch-files.json').read_text())
+            transitions.append(('.local-sounds-shared-playback.json',manifest['shared-playback']))
+            if 'local-sounds' in identity['modules']:
+                transitions.append(('.local-sounds-sounds.json',manifest['sounds']))
+        if WILLOW_ADDON in identity['modules']:
+            manifest = json.loads((source.parent/'inputs/willow/integrations/xiaozhi/patch-files.v2.6.0.json').read_text())
+            transitions.append(('.wish-willow.json',manifest))
+        for marker, manifest in transitions:
+            record=json.loads((source/marker).read_text())
+            if record['after'].keys()!=manifest.keys() or record['originals'].keys()!=manifest.keys():
+                raise ValueError('Invalid selected module receipt inventory')
+            for name, after in record['after'].items():
+                before=hashlib.sha256(record['originals'][name].encode()).hexdigest()
+                if manifest[name].get(before)!=after or (name in accepted and accepted[name]!=before):
+                    raise ValueError('Unreviewed selected module overlap: '+name)
+                # Later selected owners may replace these files through reviewed transitions.
+                accepted[name]=after
         if "update-policy" in identity["configuration"]["integrations"]:
             policy = json.loads((source / ".board-support-update-policy.json").read_text())
             if policy["part"] != "update-policy":
@@ -502,13 +521,16 @@ def validate_native_inputs(output, identity):
         return
     checkout = inputs / "willow"
     metadata = identity["private_native"]
-    for name, path in (("contract", WILLOW_CONTRACT), ("installer", WILLOW_INSTALLER)):
+    for name, path in (("contract", metadata.get("contract_path", WILLOW_CONTRACT)), ("installer", WILLOW_INSTALLER)):
         file = checkout / path
         if (file.resolve() != file or not file.is_file()
                 or sha256(file) != metadata[f"{name}_sha256"]):
             raise ValueError(f"Private native {name} does not match its pinned SHA-256.")
-    contract = json.loads((checkout / WILLOW_CONTRACT).read_text(encoding="utf-8"))
-    if contract["profiles"] != WILLOW_PROFILES:
+    contract = json.loads((checkout / metadata.get("contract_path", WILLOW_CONTRACT)).read_text(encoding="utf-8"))
+    profiles = contract["profiles"]
+    valid_profiles = (len(profiles) == 4 and sorted(profiles.values()) == sorted(WILLOW_PROFILES.values())
+                      and profiles.get(identity['profile']['name']) == identity['profile']['addons'])
+    if not valid_profiles or ("board" not in identity and profiles != WILLOW_PROFILES):
         raise ValueError("Acquired Willow contract does not declare the four private native profile selections.")
     if contract["sdkconfig"] != metadata["sdkconfig"]:
         raise ValueError("Declared SDK configuration differs from the acquired private native contract.")

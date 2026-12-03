@@ -43,3 +43,21 @@ its default remains S3 for existing callers. Acquisition permissions are a separ
 operational prerequisite: do not run its network-capable preparation without the
 appropriate authorization. Already verified offline bundles use build's existing
 --managed-components option.
+
+## Native add-on subsets
+
+Declared native boards support the four public subsets and the four subsets with
+the private native owner contract. Hardware declarations do not grant private
+access: omitted private sources are never resolved or acquired. A private selection
+uses the existing `[private]` declaration with pinned owner contract and installer
+hashes, plus the same `[hardware]`, `[configuration]` and explicit development pins.
+The owner contract binds board, target, base, all four supported private subsets,
+public dependencies and required SDK settings. Profile names are owner declarations,
+not firmware feature gates. Provenance records the target-specific contract path.
+
+On canonical C3 the required install sequence is board, optional Faces, Shared
+Playback once for Sounds or the private producer, optional Sounds, optional private
+owner, and selected generic profile integration. The Builder verifies each selected
+owner's exact transition when their registration files overlap. It contains no
+private playback policy or canonical board firmware. Existing S3 catalogs and issued
+locks keep their meaning; development pins never update them implicitly.
