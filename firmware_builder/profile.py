@@ -222,8 +222,7 @@ def development_sources(development, selected):
     if development is None:
         return {}
     if (not isinstance(development, dict) or development.keys() != {"public_sources"}
-            or not isinstance(development["public_sources"], dict)
-            or not development["public_sources"]):
+            or not isinstance(development["public_sources"], dict)):
         raise ValueError("Development inputs require explicit public_sources only.")
     pins = development["public_sources"]
     for name, pin in pins.items():
@@ -285,23 +284,33 @@ def resolve_addons(addons, willow, development=None):
     return sources, modules
 
 
+def fish_device_tools(profile):
+    """Explicit capability selection; old issued profiles retain their recorded default."""
+    value = profile.get("device_tools", profile["name"] in TOOL_PROFILES)
+    if type(value) is not bool:
+        raise ValueError("device_tools must be a boolean capability selection.")
+    return value
+
+
 def fish_sources(profile, native):
     expected = dict(native, backend="fish", conversation_mode="simplex")
     for key in ("name", "activation", "addons"):
         expected.pop(key)
-    details = {key: value for key, value in profile.items() if key not in {"name", "activation", "addons"}}
+    details = {key: value for key, value in profile.items() if key not in {"name", "activation", "addons", "device_tools"}}
     name = profile.get("name")
     activation = profile.get("activation")
     addons = profile.get("addons")
     ted = activation == TED_ACTIVATION
+    fish_device_tools(profile)
     if (details != expected or type(details["schema_version"]) is not int
             or not valid_name(name, LABEL)
             or not distinct_names(addons, LABEL)
             or addons != [addon for addon in FISH_ADDONS if addon in addons]
             or activation not in ("stock-hiesp", TED_ACTIVATION)
-            or ted != (name in (TED_PROFILE, "ted-s3-device-tools"))
-            or (ted and tuple(addons) != FISH_ADDONS)
-            or (name == "fish-s3-device-tools" and addons)):
+            or ("device_tools" not in profile and (
+                ted != (name in (TED_PROFILE, "ted-s3-device-tools"))
+                or (ted and tuple(addons) != FISH_ADDONS)
+                or (name == "fish-s3-device-tools" and addons)))):
         raise ValueError("Unsupported private Fish S3 board, mode, activation or add-on selection.")
 
     required = {"fish", "recipe"}
@@ -314,7 +323,7 @@ def fish_sources(profile, native):
 
 def fish_recipe(profile, private_sources, installer, development=None):
     tool_installer = Path(installer["path"]).as_posix() == TOOL_INSTALLER
-    if (tool_installer and installer["path"] != TOOL_INSTALLER) or (profile["name"] in TOOL_PROFILES) != tool_installer:
+    if (tool_installer and installer["path"] != TOOL_INSTALLER) or fish_device_tools(profile) != tool_installer:
         raise ValueError("Device-tool profiles require their explicitly selected recipe.")
     sources, modules = resolve_addons(profile["addons"], private_sources.get("willow"), development)
     sources.update(private_sources)

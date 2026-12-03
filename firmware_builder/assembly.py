@@ -12,7 +12,7 @@ import tomllib
 from .profile import (
     COMMIT, FISH_RECIPE, NATIVE_PROFILE, NATIVE_RECIPE, PUBLIC_PROFILES, PUBLIC_SOURCES, SHA256, TOOL_PROFILES,
     TED_ACTIVATION, WILLOW_ADDON, WILLOW_CONTRACT, WILLOW_INSTALLER, WILLOW_PROFILES,
-    check_recipe_contract, fingerprint, native_recipe, private_source, sha256,
+    check_recipe_contract, fingerprint, fish_device_tools, native_recipe, private_source, sha256,
     valid_name, validate_fish_identity, write_json,
 )
 
@@ -364,7 +364,7 @@ def validate_source(source, identity, native):
         for module, paths in ADDON_FILES.items():
             validate_file_selection(source, paths, module in modules)
         validate_file_selection(source, FISH_FILES, composed)
-        device_tools = composed and identity["profile"]["name"] in TOOL_PROFILES
+        device_tools = composed and fish_device_tools(identity["profile"])
         validate_file_selection(source, FISH_TOOL_FILES, device_tools)
         validate_file_selection(source, FISH_VOLUME_FILES, composed and not device_tools)
         validate_file_selection(source, FISH_SOUNDS_FILES, composed and not device_tools and "local-sounds" in modules)

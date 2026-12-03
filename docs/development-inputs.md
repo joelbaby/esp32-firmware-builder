@@ -43,3 +43,20 @@ honest provisional evidence, not a fetchable builder commit. Firmware evidence m
 be reused only after complete installed-input/receipt and configuration-input
 comparison. Development source delivery does not grant runtime promotion or rights
 to distribute optional fixture material.
+
+## Independent Fish selections
+
+New composed Fish development profiles can declare `device_tools = true` or
+`false` alongside `activation` and `addons`. Tools require the corresponding
+`recipes/composed-tools.sh` or `recipes/composed.sh` entry point. Profile names
+are labels. Stock Hi ESP and Ted dual activation support every S3 add-on subset;
+Ted selects only the product input and its wake dependencies. Required private
+sources are still exact: Fish/recipe, Willow only when selected, and product only
+for Ted. Unknown selections and mismatched entry points fail before acquisition.
+
+An empty `[development.public_sources]` table explicitly marks development inputs
+when no public add-on is selected. Nonempty entries still require selected
+catalog owners and exact commits. Old profiles without `device_tools` retain
+their issued tool/activation defaults; use their issued Builder and lock rather
+than refreshing historical data. Receipt validation uses the same capability
+selection as resolution and rejects omitted/extra dispatch source files.
